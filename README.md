@@ -72,6 +72,30 @@
 
 ## 安装
 
+### 方法一：一行命令（最省事，也适合交给 AI）
+
+**Windows**：打开 PowerShell，粘贴后回车：
+
+```powershell
+irm https://raw.githubusercontent.com/Gangtiedaguanzi/fullbar/main/install.ps1 | iex
+```
+
+**macOS**：打开"终端"，粘贴后回车：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Gangtiedaguanzi/fullbar/main/install.sh | sh
+```
+
+它会自动下载最新版、装好并打开，十几秒完成；以后要更新，再运行一次。命令行下载的文件不带"来自互联网"的标记，所以不会遇到方法二里的系统拦截（安装包本身同样没有代码签名）。脚本只有几十行，可以先看再运行：[install.ps1](install.ps1)、[install.sh](install.sh)。
+
+**让 AI 帮你装**：把下面这段话发给能操作你电脑的 AI 助手（Codex、Claude Code 等）：
+
+> 帮我安装 FullBar（满格）。仓库是 https://github.com/Gangtiedaguanzi/fullbar ，请按 README"安装"一节里对应我系统的那一行命令，在终端里运行，装完告诉我结果。
+
+只能聊天、不能操作电脑的 AI（比如 ChatGPT 网页版）装不了，请用方法二。
+
+### 方法二：下载安装包
+
 到 [Releases](../../releases) 下载最新版：
 
 **Windows 10 / 11**：下载 `FullBar_x.y.z_x64-setup.exe`，双击安装（装在当前用户下，不需要管理员权限；没有 WebView2 的老系统会自动装上）。

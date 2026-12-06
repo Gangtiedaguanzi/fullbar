@@ -72,6 +72,30 @@ Tokens and estimated cost per session × model; sub-agent usage is folded into i
 
 ## Install
 
+### Option 1: one command (easiest, and what to hand to an AI agent)
+
+**Windows**: open PowerShell, paste and press Enter:
+
+```powershell
+irm https://raw.githubusercontent.com/Gangtiedaguanzi/fullbar/main/install.ps1 | iex
+```
+
+**macOS**: open Terminal, paste and press Enter:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Gangtiedaguanzi/fullbar/main/install.sh | sh
+```
+
+It downloads the latest release, installs it and opens it in a few seconds; run it again to update. Files fetched from the command line carry no "downloaded from the internet" mark, so you won't hit the system prompts described in option 2 (the installer itself is still not code-signed). The scripts are a few dozen lines; read them first if you like: [install.ps1](install.ps1), [install.sh](install.sh).
+
+**Let an AI install it**: send this to an AI agent that can run commands on your computer (Codex, Claude Code, ...):
+
+> Install FullBar for me. The repository is https://github.com/Gangtiedaguanzi/fullbar — run the one-line install command for my system from the "Install" section of its README in a terminal, and tell me the result.
+
+Chat-only assistants that cannot run commands (such as ChatGPT on the web) can't do this; use option 2.
+
+### Option 2: download the installer
+
 Download the latest build from [Releases](../../releases):
 
 **Windows 10 / 11**: run `FullBar_x.y.z_x64-setup.exe` (per-user install, no admin rights; WebView2 is installed automatically on older systems).
