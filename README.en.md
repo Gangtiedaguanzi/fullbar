@@ -75,7 +75,10 @@ Tokens and estimated cost per session × model; sub-agent usage is folded into i
 Download the latest build from [Releases](../../releases):
 
 **Windows 10 / 11**: run `FullBar_x.y.z_x64-setup.exe` (per-user install, no admin rights; WebView2 is installed automatically on older systems).
-The installer isn't code-signed yet. If SmartScreen says "Windows protected your PC", click **More info → Run anyway**.
+The installer isn't code-signed yet, so Windows may stop you twice. Both are expected:
+
+1. **When downloading**: Edge may say "FullBar_0.1.0_x64-setup.exe isn't commonly downloaded" and hold the file back. Hover the item in the downloads list and click **… → Keep**; if it asks again, keep it.
+2. **When running**: if SmartScreen says "Windows protected your PC", click **More info → Run anyway**.
 
 **macOS 11+** (Intel and Apple silicon): open `FullBar_x.y.z_universal.dmg` and drag FullBar into Applications.
 The app isn't signed with an Apple Developer ID, so macOS blocks the first launch and says Apple **could not verify** FullBar. Allow it once, either way:
