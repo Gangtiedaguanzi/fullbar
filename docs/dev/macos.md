@@ -284,6 +284,56 @@ dmg 里开过开机启动、之后路径失效的问题，在下面的全量测�
 - 在真实界面里用鼠标点"检查"。按钮到命令这一段只核对了代码：`checkUpdate` 调 `check_update_now`，命令已注册。
 - 下载安装：要等有 Release。
 
+### v0.1.0 新用户流程（公开仓库 + Release 的 dmg，2026-12-06）
+
+用 Release 页面下载的 `FullBar_0.1.0_universal.dmg`（tag 指向的提交和私有仓库 a6400d9 内容一致），按新用户的路子走一遍。
+
+**下载和安装包**
+- 仓库页不登录能看，README 的图都能显示；Releases 里的 dmg 15 MB。
+- dmg：universal（x86_64 + arm64），ad-hoc 签名 + hardened runtime，签名完整，最低系统 11.0。打开后左边 FullBar、右边"应用程序"快捷方式。
+
+**第一次打开被拦（macOS 26）**
+- 下载用 curl，再按 Safari 的格式打上隔离标记；拖进"应用程序"用 `ditto` 代替访达拖拽。对 Gatekeeper 是一样的。
+- 弹窗：标题"未打开"FullBar""，正文"Apple 无法验证"FullBar"是否包含可能危害 Mac 安全或泄漏隐私的恶意软件。"，按钮"完成 / 移到废纸篓"。蓝色、默认的是"移到废纸篓"，按回车 App 就被删了。
+- 弹窗没关之前，系统卡住这个 App 的每一次启动，包括已去掉隔离标记的副本：进程停在 `_dyld_start`，不出窗口。点"完成"后恢复。
+- `xattr -dr com.apple.quarantine /Applications/FullBar.app` 报 "Operation not permitted"，标记去不掉。原因是"App 管理"保护：没有这项权限的终端不能改"应用程序"里别的 App。同一条命令对"应用程序"以外的副本能执行。
+- 改成先对 dmg 去标记，再打开 dmg 拖进去：不弹拦截，直接打开。
+  ```bash
+  xattr -d com.apple.quarantine ~/Downloads/FullBar_0.1.0_universal.dmg
+  ```
+- 没测"隐私与安全性 → 仍要打开"：要输密码。
+
+**新用户第一次运行**
+- 做法：`env -i HOME=<空目录> PATH=/usr/bin:/bin:/usr/sbin:/sbin` 启动，数据目录、各工具目录、开机启动项都落到空目录里。WebKit 缓存还在真实用户目录；钥匙串在假目录下找不到条目，正好等于没登录。
+- 一个工具都没装：欢迎页四项都"未安装"、开关是灰的。同意后面板写"没有找到 Codex 数据"并给"重新扫描"，胶囊写"未找到数据"。
+- 只有 Claude Code 目录、没登录、没有命令行：欢迎页只有 Claude Code 亮着，旁边写"未装命令行"。
+- 欢迎页全部不同意：App 照常打开，页面写"Codex 未开启"并给"开启"。数据目录里只有 `settings.json`，没建账本。
+- 四个工具都装了（真实用户目录，临时挪开 FullBar 的数据目录）：欢迎页认出装了的三个。第一次读取 3 秒出 Antigravity，10 秒出 Codex 额度，20 秒 Claude 读完，40 秒 Codex 读完。钥匙串没弹框。测完数据目录已还原。
+
+**自动更新**
+- `latest.json` 不登录能取到；darwin 的键都指向同一个 `.app.tar.gz`，签名和 `.sig` 文件一致。
+- `api.github.com/…/releases/assets/<id>` 加 `Accept: application/octet-stream` 不登录能下载，sha256 和 Release 附件一致。更新插件 2.11.0 下载时带这个头。
+- 用 `tauri.conf.json` 里的公钥离线验签：`.app.tar.gz` 通过，拿 dmg 冒充被拒。
+- 开发版用临时代码调 `check_update(app, true)`（"检查"按钮那条路），向公开仓库真查：1.5 秒"已是最新"，约 6 秒后回到"检查"。临时代码已删。
+
+**从 dmg 里直接打开**
+- 能运行，胶囊出来，28 秒后还在。
+- 开机启动项 `FullBar.plist` 没被改（修改时间、大小不变），仍指向 `/Applications`。
+
+**卸载要删的**
+- 数据目录、`~/Library/LaunchAgents/FullBar.plist`、钥匙串服务名 `usage-cockpit`。
+- 还有系统 WebKit 为 App 建的两个目录：`~/Library/Caches/app.fullbar.desktop`、`~/Library/WebKit/app.fullbar.desktop`。
+
+**发现的低优先级问题（没改）**
+- `settings.json` 损坏、解析失败时，`load_settings` 返回默认值，`migrate_settings` 看到数据目录已存在，就当成老用户升级，把所有授权打开，不弹欢迎页。正常使用碰不到。建议解析失败时按新装处理。
+
+**没验**
+- "仍要打开"、Safari 真点下载、访达真拖拽（原因见上）。
+- 菜单栏图标：这台菜单栏图标太多，新加的 FullBar 图标被挤到刘海后面，是系统行为。胶囊是主界面，不影响使用。
+- 全屏时隐藏胶囊。
+- 自动更新的真下载、真安装：要等 0.1.1。
+- 在真实安装上卸载：只核对了路径和名字。
+
 ## 5. 规则
 
 - 会话日志只取元数据（时间、模型、token 数、会话 id、工作目录），不读、不存、不显示对话正文和会话标题。

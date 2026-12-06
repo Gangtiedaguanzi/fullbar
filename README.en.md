@@ -105,16 +105,17 @@ The installer isn't code-signed yet, so Windows may stop you twice. Both are exp
 2. **When running**: if SmartScreen says "Windows protected your PC", click **More info → Run anyway**.
 
 **macOS 11+** (Intel and Apple silicon): open `FullBar_x.y.z_universal.dmg` and drag FullBar into Applications.
-The app isn't signed with an Apple Developer ID, so macOS blocks the first launch and says Apple **could not verify** FullBar. Allow it once, either way:
+The app isn't signed with an Apple Developer ID, so macOS blocks it if you just open it. Do one of these, once:
 
-- Open **System Settings → Privacy & Security**, scroll to the bottom, click **Open Anyway** and confirm. The button only appears after you have tried to open the app once and it was blocked.
-- Or remove the download quarantine flag in Terminal, then open the app normally:
+- **Remove the mark first, and it won't be blocked**: **before** opening the dmg, run this in Terminal, then open the dmg, drag FullBar into Applications and open it normally.
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/FullBar.app"
+xattr -d com.apple.quarantine ~/Downloads/FullBar_*_universal.dmg
 ```
 
-> Because the app is unsigned, Keychain may ask again after each update before it can read the Claude Code login. Choose "Always Allow".
+- **Allow it after it is blocked**: the first launch says Apple **could not verify** FullBar. Click **Done** (not the blue "Move to Trash"), then open **System Settings → Privacy & Security**, scroll to the bottom, click **Open Anyway** and confirm. The button only appears after the app has been blocked once.
+
+> The first time FullBar reads the Claude Code login, Keychain may ask for permission once. Choose "Always Allow".
 
 ## First launch
 
@@ -139,7 +140,7 @@ The first scan of local logs takes a minute or two (longer for heavy users).
 **How do I uninstall?** First turn off **Launch at login** in FullBar's Settings, then:
 
 - **Windows**: uninstall FullBar from Settings → Apps. To remove everything, also delete `%APPDATA%\app.fullbar.desktop` and `%LOCALAPPDATA%\app.fullbar.desktop`; if you pasted a DeepSeek key, remove the entry containing `usage-cockpit` under Credential Manager → Windows Credentials.
-- **macOS**: drag FullBar to the Trash. To remove everything, also delete `~/Library/Application Support/app.fullbar.desktop/`; if you pasted a DeepSeek key, search Keychain Access for `usage-cockpit` and delete it. If you forgot to turn off Launch at login first, delete `~/Library/LaunchAgents/FullBar.plist` so macOS stops trying to start it at login.
+- **macOS**: drag FullBar to the Trash. To remove everything, also delete `~/Library/Application Support/app.fullbar.desktop/` and the two small cache folders `~/Library/Caches/app.fullbar.desktop/` and `~/Library/WebKit/app.fullbar.desktop/`; if you pasted a DeepSeek key, search Keychain Access for `usage-cockpit` and delete it. If you forgot to turn off Launch at login first, delete `~/Library/LaunchAgents/FullBar.plist` so macOS stops trying to start it at login.
 
 ## Development
 

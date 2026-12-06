@@ -105,16 +105,17 @@ curl -fsSL https://raw.githubusercontent.com/Gangtiedaguanzi/fullbar/main/instal
 2. **运行时**：弹出"Windows 已保护你的电脑"，点 **更多信息 → 仍要运行**。
 
 **macOS 11 及以上**（Intel 和 Apple 芯片）：下载 `FullBar_x.y.z_universal.dmg`，把 FullBar 拖进"应用程序"。
-安装包没有苹果开发者签名，第一次双击打开会被拦下，提示 Apple **无法验证** FullBar。下面两种办法任选一种，只要做一次：
+安装包没有苹果开发者签名，直接打开会被系统拦下。下面两种办法任选一种，只要做一次：
 
-- 到 **系统设置 → 隐私与安全性**，在页面最下面点 **仍要打开**，再确认一次。这个按钮要先双击打开过一次、被拦下之后才会出现。
-- 或者在终端运行一次，去掉下载带来的隔离标记，之后就能直接打开：
+- **先去掉标记，就不会被拦**：打开 dmg **之前**，在终端运行下面这行，然后再打开 dmg、拖进"应用程序"、正常打开。
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/FullBar.app"
+xattr -d com.apple.quarantine ~/Downloads/FullBar_*_universal.dmg
 ```
 
-> 因为没有签名，Mac 上每次更新版本后，钥匙串可能会再问一次是否允许读取 Claude Code 的登录，点"始终允许"即可。
+- **被拦之后放行**：第一次双击打开会提示 Apple **无法验证** FullBar。点 **完成**（不要点蓝色的"移到废纸篓"），再到 **系统设置 → 隐私与安全性**，在页面最下面点 **仍要打开**，再确认一次。这个按钮要先被拦过一次才会出现。
+
+> 第一次读取 Claude Code 的登录时，钥匙串可能问一次是否允许，点"始终允许"即可。
 
 ## 第一次打开
 
@@ -139,7 +140,7 @@ xattr -dr com.apple.quarantine "/Applications/FullBar.app"
 **怎么卸载？** 先在 FullBar 的设置里关掉 **开机启动**，再卸载：
 
 - **Windows**：到"设置 → 应用"里卸载 FullBar。要清干净，再手动删数据目录 `%APPDATA%\app.fullbar.desktop` 和 `%LOCALAPPDATA%\app.fullbar.desktop`；粘贴过 DeepSeek key 的，到"凭据管理器 → Windows 凭据"里删掉名字带 `usage-cockpit` 的那一条。
-- **macOS**：把 FullBar 拖进废纸篓。要清干净，再删数据目录 `~/Library/Application Support/app.fullbar.desktop/`；粘贴过 DeepSeek key 的，在"钥匙串访问"里搜 `usage-cockpit` 删掉。如果卸载前忘了关开机启动，删掉 `~/Library/LaunchAgents/FullBar.plist`，否则登录时系统还会去找它。
+- **macOS**：把 FullBar 拖进废纸篓。要清干净，再删数据目录 `~/Library/Application Support/app.fullbar.desktop/`，以及两个很小的缓存目录 `~/Library/Caches/app.fullbar.desktop/`、`~/Library/WebKit/app.fullbar.desktop/`；粘贴过 DeepSeek key 的，在"钥匙串访问"里搜 `usage-cockpit` 删掉。如果卸载前忘了关开机启动，删掉 `~/Library/LaunchAgents/FullBar.plist`，否则登录时系统还会去找它。
 
 ## 开发
 

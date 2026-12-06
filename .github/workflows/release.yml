@@ -74,7 +74,7 @@ jobs:
           releaseName: FullBar ${{ github.ref_name }}
           releaseBody: |
             **Windows**：下载 `.exe` 安装程序，双击安装。安装包还没有签名：Edge 下载时如果提示"通常不会下载"，在下载列表里点"… → 保留"；运行时如果弹出"Windows 已保护你的电脑"，点"更多信息 → 仍要运行"。
-            **macOS**：下载 `.dmg`，把 FullBar 拖进"应用程序"。安装包还没有苹果开发者签名，第一次双击会被拦下（提示无法验证）。被拦过一次后，到"系统设置 → 隐私与安全性"最下面点"仍要打开"；也可以在终端运行 `xattr -dr com.apple.quarantine "/Applications/FullBar.app"` 后再打开。
+            **macOS**：下载 `.dmg`，把 FullBar 拖进"应用程序"。安装包还没有苹果开发者签名：打开 dmg 之前在终端运行 `xattr -d com.apple.quarantine ~/Downloads/FullBar_*_universal.dmg` 就不会被拦；已经被拦下（提示无法验证）的话，点"完成"（不要点"移到废纸篓"），再到"系统设置 → 隐私与安全性"最下面点"仍要打开"。
           releaseDraft: true
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
