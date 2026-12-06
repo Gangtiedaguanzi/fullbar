@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+  <!-- FullBar 应用图标（定稿 2026-12-06，方向"三根液柱"）。40px 以上用这张；16–32px 用 icon-small.svg；macOS 的 icns 用同一张图按 Apple 网格留边（824/1024）加投影，见 local/handoff.md。 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7FA2EE"/><stop offset=".55" stop-color="#EBD3C9"/><stop offset="1" stop-color="#FF8A68"/></linearGradient>
+    <radialGradient id="b1" cx=".9" cy=".06" r=".62"><stop offset="0" stop-color="#C9B6FF" stop-opacity=".8"/><stop offset="1" stop-color="#C9B6FF" stop-opacity="0"/></radialGradient>
+    <radialGradient id="b2" cx=".04" cy="1" r=".62"><stop offset="0" stop-color="#FFB8A0" stop-opacity=".6"/><stop offset="1" stop-color="#FFB8A0" stop-opacity="0"/></radialGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".3"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".65"/><stop offset=".4" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".28"/></linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".5" stop-color="#fff" stop-opacity=".45"/><stop offset="1" stop-color="#fff" stop-opacity=".75"/></linearGradient>
+    <linearGradient id="milk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#FFF3EC"/></linearGradient>
+    <filter id="sh" x="-40%" y="-40%" width="180%" height="190%"><feDropShadow dx="0" dy="7" stdDeviation="9" flood-color="#6B4A7A" flood-opacity=".22"/></filter>
+    <clipPath id="c1"><rect x="46" y="61" width="36" height="134" rx="18"/></clipPath>
+    <clipPath id="c2"><rect x="110" y="61" width="36" height="134" rx="18"/></clipPath>
+    <clipPath id="c3"><rect x="174" y="61" width="36" height="134" rx="18"/></clipPath>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="url(#bg)"/>
+  <rect width="256" height="256" rx="58" fill="url(#b1)"/>
+  <rect width="256" height="256" rx="58" fill="url(#b2)"/>
+  <g filter="url(#sh)">
+    <rect x="41" y="56" width="46" height="144" rx="23" fill="#fff" fill-opacity=".24" stroke="url(#glass)" stroke-width="2"/>
+    <rect x="105" y="56" width="46" height="144" rx="23" fill="#fff" fill-opacity=".24" stroke="url(#glass)" stroke-width="2"/>
+    <rect x="169" y="56" width="46" height="144" rx="23" fill="#fff" fill-opacity=".24" stroke="url(#glass)" stroke-width="2"/>
+    <rect clip-path="url(#c1)" x="46" y="120.08" width="36" height="74.92" fill="url(#milk)"/>
+    <rect clip-path="url(#c2)" x="110" y="83.12" width="36" height="111.88" fill="url(#milk)"/>
+    <rect clip-path="url(#c3)" x="174" y="104.24" width="36" height="90.76" fill="url(#milk)"/>
+  </g>
+  <rect width="256" height="256" rx="58" fill="url(#sheen)"/>
+  <rect x="1.25" y="1.25" width="253.5" height="253.5" rx="56.75" fill="none" stroke="url(#rim)" stroke-width="2.5"/>
+</svg>

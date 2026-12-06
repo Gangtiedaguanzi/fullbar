@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="1024" height="1024">
+  <!-- 16–32px 用的简化版：去掉玻璃管描边和液面细节，只留三根粗白条（底槽 38% 白）。 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7FA2EE"/><stop offset=".55" stop-color="#EBD3C9"/><stop offset="1" stop-color="#FF8A68"/></linearGradient>
+    <radialGradient id="b1" cx=".9" cy=".06" r=".62"><stop offset="0" stop-color="#C9B6FF" stop-opacity=".8"/><stop offset="1" stop-color="#C9B6FF" stop-opacity="0"/></radialGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".3"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".65"/><stop offset=".4" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".28"/></linearGradient>
+    <filter id="shs" x="-40%" y="-40%" width="180%" height="190%"><feDropShadow dx="0" dy=".6" stdDeviation=".6" flood-color="#5A3A5A" flood-opacity=".3"/></filter>
+  </defs>
+  <rect width="32" height="32" rx="7.4" fill="url(#bg)"/>
+  <rect width="32" height="32" rx="7.4" fill="url(#b1)"/>
+  <g filter="url(#shs)" fill="#fff">
+    <rect x="4.5" y="6" width="6" height="20" rx="3" fill-opacity=".38"/>
+    <rect x="13" y="6" width="6" height="20" rx="3" fill-opacity=".38"/>
+    <rect x="21.5" y="6" width="6" height="20" rx="3" fill-opacity=".38"/>
+    <rect x="4.5" y="14.8" width="6" height="11.2" rx="3"/>
+    <rect x="13" y="9.2" width="6" height="16.8" rx="3"/>
+    <rect x="21.5" y="12.4" width="6" height="13.6" rx="3"/>
+  </g>
+  <rect width="32" height="32" rx="7.4" fill="url(#sheen)"/>
+  <rect x=".45" y=".45" width="31.1" height="31.1" rx="6.95" fill="none" stroke="url(#rim)" stroke-width=".9"/>
+</svg>

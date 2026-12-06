@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="36" height="36">
+  <!-- macOS 菜单栏模板图标：纯黑 + 透明度，系统按菜单栏深浅自动填色。渲染成 36px 的 tray-template.png（Mac 上 swift scripts/mac-tray-icon.swift，或 local/icon-build/build.py）。 -->
+  <g fill="#000">
+    <rect x="4" y="4" width="6.5" height="24" rx="3.25" fill-opacity=".35"/>
+    <rect x="12.75" y="4" width="6.5" height="24" rx="3.25" fill-opacity=".35"/>
+    <rect x="21.5" y="4" width="6.5" height="24" rx="3.25" fill-opacity=".35"/>
+    <rect x="4" y="14.5" width="6.5" height="13.5" rx="3.25"/>
+    <rect x="12.75" y="7.5" width="6.5" height="20.5" rx="3.25"/>
+    <rect x="21.5" y="11.5" width="6.5" height="16.5" rx="3.25"/>
+  </g>
+</svg>
