@@ -4,7 +4,7 @@
 // claude=normal|pro|max5x|ultra|session|expired|login|missing|backfill（首次全量补读：额度已取到、近几天先出数），
 // read=0..99：首次读取的进度百分比（state=scan、claude=scan|backfill 这些带进度的情景；Antigravity、DeepSeek 后台不给进度），
 // agy=normal|free|ultra|off|unsupported|missing，ds=normal|usd|empty|nokey|missing。
-// 欢迎页 / 设置页：welcome=1 显示欢迎页；tools=all|some|mac|loggedin（检测到的工具）；update=1 有新版本。
+// 欢迎页 / 设置页：welcome=1 显示欢迎页；tools=all|some|mac|loggedin（检测到的工具）；update=1 有新版本（其他取值见 mockUpdate）。
 import { demoParams } from "./params";
 import type { Consent, Setup, CodexSnapshot, DayView, PlatformSnapshot, QuotaSnapshot, Snapshots, SourceId, TaskModel, TaskRow, TasksData, Tok } from "../types";
 import { DAY, HOUR, MIN } from "./format";
@@ -314,6 +314,14 @@ export function mockTasks(now = Date.now(), q = demoParams()): TasksData {
   return { tasks, since: { codex: d(38), claude: d(29), agy: d(40), ds: d(17) } };
 }
 
+/** update=1 有新版本；update=checking | latest | unreachable | failed | move | downloading 是设置页"版本"一行的其他样子 */
+function mockUpdate(p: string | null): Setup["update"] {
+  if (p === null) return { state: "idle", version: null };
+  if (p === "checking" || p === "latest" || p === "unreachable") return { state: p, version: null };
+  if (p === "failed" || p === "move" || p === "downloading") return { state: p, version: "0.2.0" };
+  return { state: "available", version: "0.2.0" };
+}
+
 const ALL_ON: Consent = { codex: true, claude: true, claudeQuota: true, agy: true, agyQuota: true, ds: true, dsBalance: true, dsHarnessKey: true, updates: true };
 
 /** 欢迎页 / 设置页的示例：检测到的工具、授权、版本（全部虚构） */
@@ -332,6 +340,6 @@ export function mockSetup(): Setup {
     claudeRenew: true,
     connect: "idle",
     version: "0.1.0",
-    update: q.has("update") ? { state: "available", version: "0.2.0" } : { state: "idle", version: null },
+    update: mockUpdate(q.get("update")),
   };
 }

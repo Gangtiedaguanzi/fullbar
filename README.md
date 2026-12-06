@@ -4,7 +4,7 @@
 </p>
 <h1 align="center">满格 · FullBar</h1>
 <p align="center"><b>你的 AI 电量条。让每个 AI 都满格。</b><br>像看手机电量一样看 AI 额度：还剩几格、几点充满、花了多少，桌面上一眼看清。</p>
-<p align="center">Codex · Claude Code · Antigravity · DeepSeek　｜　Windows · macOS　｜　完全本地</p>
+<p align="center">Codex · Claude Code · Antigravity · DeepSeek　｜　Windows · macOS　｜　数据只存本机</p>
 <p align="center">中文 · <a href="README.en.md">English</a></p>
 
 <p align="center"><img src="docs/images/hero.jpg" alt="桌面上的胶囊和展开的毛玻璃面板"></p>
@@ -61,7 +61,7 @@
 
 ## 隐私与安全
 
-- **完全本地**：数据只存在本机的 App 数据目录里，没有服务器、没有账号、没有云同步、没有统计上报。
+- **数据只存本机**：用量和设置只存在本机的 App 数据目录里，没有服务器、没有账号、没有云同步、没有统计上报。联网的只有上面表里的额度 / 余额查询和下面的检查更新，都能关。
 - **只读元数据**：会话记录里只取时间、模型、token 数、会话 id、工作目录名；**不读、不存、不显示对话内容和会话标题**。
 - **每一项都要你同意**：第一次启动时逐项列出读什么、连哪个网址；没同意的项不会读取（只检测工具装没装）。设置里随时能关。
 - **凭据不落盘**：Claude 额度用 Claude Code 自己保存的登录，只在内存里用一下，不另存、不打日志、不显示；DeepSeek 的 key 存在系统凭据管理器 / 钥匙串里。
@@ -137,7 +137,7 @@ npx tauri build --config src-tauri/tauri.no-updater.conf.json
 
 - 本地打包要带 `--config src-tauri/tauri.no-updater.conf.json`：本机没有自动更新的签名私钥，直接 `npx tauri build` 会在最后一步报 "A public key has been found, but no private key" 并失败。这样打出来的包功能完整，只是不带自动更新文件。
 - 界面预览单文件：`npm run build && node scripts/build-preview.mjs <输出.html>`。
-- 正式发布的安装包由 GitHub Actions 打（`.github/workflows/release.yml`，带更新签名），macOS 说明见 [docs/dev/macos.md](docs/dev/macos.md)。
+- 正式发布的安装包由 GitHub Actions 打（`.github/workflows/release.yml`，带更新签名），macOS 说明见 [docs/dev/macos.md](docs/dev/macos.md)，发版步骤见 [docs/dev/release.md](docs/dev/release.md)。
 
 ## 许可证与致谢
 

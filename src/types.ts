@@ -159,7 +159,7 @@ export interface Setup {
   claudeRenew: boolean;
   connect: ConnectState;
   version: string;
-  update: { state: "idle" | "available" | "downloading" | "failed" | "move"; version: string | null };
+  update: { state: "idle" | "checking" | "latest" | "unreachable" | "available" | "downloading" | "failed" | "move"; version: string | null };
 }
 
 /** 任务（会话）里一个模型的用量 */

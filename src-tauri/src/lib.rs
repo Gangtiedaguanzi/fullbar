@@ -108,7 +108,8 @@ struct Setup {
     update: UpdateState,
 }
 
-/// 自动更新：idle | available（有新版本）| downloading | failed；version 是新版本号
+/// 更新：idle | checking（手动检查中）| latest（已是最新）| unreachable（没查成）| available（有新版本）
+/// | move（有新版本，但 App 在装不上的位置）| downloading | failed；version 是新版本号
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateState {
@@ -1106,7 +1107,7 @@ fn schedule_update_check(app: &AppHandle, delay: Duration) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio_sleep(delay).await;
-        check_update(&app).await;
+        check_update(&app, false).await;
     });
 }
 
@@ -1114,26 +1115,80 @@ async fn tokio_sleep(d: Duration) {
     let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
 }
 
-async fn check_update(app: &AppHandle) {
-    if !consent::get().updates {
+/// 查一次的时限：GitHub 连不上时不能一直挂着（自动检查挂住的话，后面每 12 小时的那次也不会再查）
+const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// 下载安装包的总时限（十几 MB，慢网也够）：断流时不会永远停在"正在更新"
+const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// 手动检查的结果（已是最新 / 暂时无法检查）显示多久后收起
+const UPDATE_NOTE: Duration = Duration::from_secs(6);
+
+/// 向发版仓库查一次。Err = 没查成（断网、超时、被限流、还没有 Release 时的 404）
+async fn fetch_update(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Update>, ()> {
+    let updater = app.updater_builder().timeout(UPDATE_CHECK_TIMEOUT).build().map_err(|_| ())?;
+    updater.check().await.map_err(|_| ())
+}
+
+/// 查完之后设置页显示什么。manual = 用户点的"检查"；blocked = App 在装不上更新的位置（dmg 里 / 被系统挪到随机路径）
+fn update_after_check(found: Result<Option<String>, ()>, manual: bool, blocked: bool, prev: &UpdateState) -> UpdateState {
+    match found {
+        // 装不上时提示先移到"应用程序"，不给一个注定失败的"更新"按钮
+        Ok(Some(v)) => UpdateState { state: if blocked { "move" } else { "available" }, version: Some(v) },
+        Ok(None) => UpdateState { state: if manual { "latest" } else { "idle" }, version: None },
+        // 没查成：手动的说一声；自动的不出声，之前查到的新版本也留着
+        Err(()) if manual => UpdateState { state: "unreachable", version: None },
+        Err(()) => prev.clone(),
+    }
+}
+
+/// manual = false：后台自动查，只在同意了"检查更新"时查，失败不出声。
+/// manual = true：设置页点的"检查"，开关关着也查这一次，结果用状态词告诉用户
+async fn check_update(app: &AppHandle, manual: bool) {
+    if !manual && !consent::get().updates {
         return;
     }
-    let Ok(updater) = app.updater() else { return };
-    // 取不到 latest.json（发版仓库还没有 Release 时是 404、断网、GitHub 连不上）：安静地当作没有更新，不提示
-    let found = updater.check().await.ok().flatten().map(|u| u.version.clone());
-    // 在 dmg 里 / 被系统挪到随机路径时装不上：提示先移到"应用程序"，不给一个注定失败的"更新"按钮
+    if manual {
+        {
+            let st = app.state::<AppState>();
+            let Ok(mut u) = st.update.lock() else { return };
+            if matches!(u.state, "checking" | "downloading") {
+                return;
+            }
+            *u = UpdateState { state: "checking", version: None };
+        }
+        emit_setup(app);
+    }
+    let found = fetch_update(app).await.map(|u| u.map(|u| u.version.clone()));
     let blocked = app_location_unstable();
-    let st = app.state::<AppState>();
-    if let Ok(mut u) = st.update.lock() {
+    let note = {
+        let st = app.state::<AppState>();
+        let Ok(mut u) = st.update.lock() else { return };
         if u.state == "downloading" {
             return;
         }
-        *u = match found {
-            Some(v) => UpdateState { state: if blocked { "move" } else { "available" }, version: Some(v) },
-            None => UpdateState { state: "idle", version: None },
-        };
-    }
+        let next = update_after_check(found, manual, blocked, &u);
+        *u = next;
+        matches!(u.state, "latest" | "unreachable").then_some(u.state)
+    };
     emit_setup(app);
+    // "已是最新 / 暂时无法检查"只留几秒，之后回到平时的样子
+    if let Some(shown) = note {
+        tokio_sleep(UPDATE_NOTE).await;
+        {
+            let st = app.state::<AppState>();
+            let Ok(mut u) = st.update.lock() else { return };
+            if u.state != shown {
+                return;
+            }
+            *u = UpdateState { state: "idle", version: None };
+        }
+        emit_setup(app);
+    }
+}
+
+/// 设置页的"检查"：现在查一次
+#[tauri::command]
+async fn check_update_now(app: AppHandle) {
+    check_update(&app, true).await;
 }
 
 /// 每 12 小时查一次（启动后 1 分钟先查一次）。按墙钟算：Mac 睡眠期间 sleep 不计时，
@@ -1147,13 +1202,13 @@ fn update_loop(app: &AppHandle) {
         const EVERY: Duration = Duration::from_secs(12 * 3600);
         tokio_sleep(Duration::from_secs(60)).await;
         let mut last = std::time::SystemTime::now();
-        check_update(&app).await;
+        check_update(&app, false).await;
         loop {
             tokio_sleep(Duration::from_secs(600)).await;
             // 时钟被往回拨（出错）也当作该查了
             if std::time::SystemTime::now().duration_since(last).map_or(true, |d| d >= EVERY) {
                 last = std::time::SystemTime::now();
-                check_update(&app).await;
+                check_update(&app, false).await;
             }
         }
     });
@@ -1173,18 +1228,15 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         return Err("先把 App 移到“应用程序”文件夹".into());
     }
     // 点了"更新"才查不到（断网等）：按钮变成"重试更新"，不弹错
-    let checked = match app.updater() {
-        Ok(u) => u.check().await.ok(),
-        Err(_) => None,
-    };
-    let Some(update) = checked else {
+    let Ok(update) = fetch_update(&app).await else {
         set("failed");
         return Err("检查更新失败".into());
     };
-    let Some(update) = update else {
+    let Some(mut update) = update else {
         set("idle");
         return Ok(());
     };
+    update.timeout = Some(UPDATE_DOWNLOAD_TIMEOUT);
     set("downloading");
     if update.download_and_install(|_, _| {}, || {}).await.is_err() {
         set("failed");
@@ -1400,6 +1452,7 @@ pub fn run() {
             claude_connect,
             claude_connect_cancel,
             claude_reopen_browser,
+            check_update_now,
             install_update
         ])
         .build(tauri::generate_context!())
@@ -1427,6 +1480,26 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_check_result_maps_to_settings_state() {
+        let idle = UpdateState { state: "idle", version: None };
+        let had = UpdateState { state: "available", version: Some("0.2.0".into()) };
+        let st = |found, manual, blocked, prev: &UpdateState| {
+            let u = update_after_check(found, manual, blocked, prev);
+            (u.state, u.version)
+        };
+        // 有新版本：手动、自动都给"更新"；App 在装不上的位置时改成提示先挪位置
+        assert_eq!(st(Ok(Some("0.2.0".into())), false, false, &idle), ("available", Some("0.2.0".into())));
+        assert_eq!(st(Ok(Some("0.2.0".into())), true, true, &idle), ("move", Some("0.2.0".into())));
+        // 没有新版本：手动的说"已是最新"，自动的不出声
+        assert_eq!(st(Ok(None), true, false, &idle), ("latest", None));
+        assert_eq!(st(Ok(None), false, false, &had), ("idle", None));
+        // 没查成：手动的说一声；自动的不出声，之前查到的新版本留着
+        assert_eq!(st(Err(()), true, false, &idle), ("unreachable", None));
+        assert_eq!(st(Err(()), false, false, &had), ("available", Some("0.2.0".into())));
+        assert_eq!(st(Err(()), false, false, &idle), ("idle", None));
+    }
 
     #[test]
     fn old_install_skips_welcome_new_install_keeps_it() {

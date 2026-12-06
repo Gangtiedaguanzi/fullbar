@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import appIcon from "../../src-tauri/icons/128x128.png?inline";
-import { claudeConnect, claudeConnectCancel, claudeReopenBrowser, installUpdate, saveConsent, setAppearance, setAutostart, setClaudeRenew } from "../lib/bridge";
+import { checkUpdate, claudeConnect, claudeConnectCancel, claudeReopenBrowser, installUpdate, saveConsent, setAppearance, setAutostart, setClaudeRenew } from "../lib/bridge";
 import { type Appearance, getAppearance, onAppearance } from "../lib/theme";
 import { useIndicator } from "./Motion";
 import { useSetup } from "../lib/hooks";
@@ -33,7 +33,7 @@ const TIP: Record<keyof Consent | "autostart" | "renew" | "usageCol" | "quotaCol
   ds: "读 ~/.dsh/sessions 里的 DeepSeek Harness 会话",
   dsBalance: "查 DeepSeek 官方余额接口\napi.deepseek.com · 最多每 30 分钟一次",
   dsHarnessKey: "从 ~/.dsh/.credentials.yaml 只取 DEEPSEEK_API_KEY 这一项\n只在内存里用，不另存；面板里粘贴的 key 优先",
-  updates: "连 github.com 查有没有新版本\n启动后和每 12 小时一次",
+  updates: "连 github.com 查有没有新版本\n启动后和每 12 小时一次\n关着时，“版本”一行的“检查”仍能手动查一次",
   autostart: "登录系统后自动打开",
   renew: "Claude 登录令牌约 8 小时过期\n过期时在后台运行一次 claude --init-only，让 Claude Code 自己续期\n不发对话、不耗额度，最多每 30 分钟一次",
 };
@@ -183,7 +183,10 @@ export function SettingsPage() {
               : u.state === "downloading" ? <em>正在更新</em>
               : u.state === "move" ? <em data-tip={`有新版本${u.version ? " " + u.version : ""}\n从 dmg 或“下载”文件夹里直接打开的 App 不能自动更新\n先把它拖进“应用程序”文件夹再打开`}>先移到应用程序</em>
               : u.state === "failed" ? <button className="mini-btn" onClick={() => void installUpdate()} data-tip="上次没装成，点一下重试">重试更新</button>
-              : null}
+              : u.state === "checking" ? <em>检查中</em>
+              : u.state === "latest" ? <em>已是最新</em>
+              : u.state === "unreachable" ? <em data-tip={"这次没连上 github.com\n过一会儿再试"}>暂时无法检查</em>
+              : <button className="mini-btn quiet" onClick={() => void checkUpdate()} data-tip={"连 github.com 查一次有没有新版本\n“检查更新”关着也只查这一次"}>检查</button>}
             <span className="num">{setup.version}</span>
           </span>
         </PlainRow>

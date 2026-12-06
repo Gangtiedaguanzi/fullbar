@@ -174,4 +174,14 @@ export async function claudeConnect(): Promise<void> {
 export const claudeConnectCancel = () => (isTauri() ? invoke<void>("claude_connect_cancel") : Promise.resolve(demoSet(s => ({ ...s, connect: "idle" }))));
 export const claudeReopenBrowser = () => (isTauri() ? invoke<boolean>("claude_reopen_browser") : Promise.resolve(true));
 
+/** 设置页的"检查"：现在查一次有没有新版本；结果从 setup.update 里来 */
+export async function checkUpdate(): Promise<void> {
+  if (!isTauri()) {
+    demoSet(s => ({ ...s, update: { state: "checking", version: null } }));
+    window.setTimeout(() => demoSet(s => (s.update.state === "checking" ? { ...s, update: { state: "latest", version: null } } : s)), 900);
+    window.setTimeout(() => demoSet(s => (s.update.state === "latest" ? { ...s, update: { state: "idle", version: null } } : s)), 6900);
+    return;
+  }
+  await invoke("check_update_now");
+}
 export const installUpdate = () => (isTauri() ? invoke<void>("install_update") : Promise.resolve(demoSet(s => ({ ...s, update: { ...s.update, state: "downloading" } }))));

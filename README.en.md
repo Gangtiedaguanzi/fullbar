@@ -4,7 +4,7 @@
 </p>
 <h1 align="center">FullBar</h1>
 <p align="center"><b>Battery bars for your AI. Keep every AI at full bars.</b><br>Check your AI quota like your phone battery: how many bars are left, when they refill and what they cost, right on your desktop.</p>
-<p align="center">Codex · Claude Code · Antigravity · DeepSeek　|　Windows · macOS　|　Fully local</p>
+<p align="center">Codex · Claude Code · Antigravity · DeepSeek　|　Windows · macOS　|　Local-first</p>
 <p align="center"><a href="README.md">中文</a> · English</p>
 
 <p align="center"><img src="docs/images/hero.jpg" alt="The capsule on the desktop with the glass panel open"></p>
@@ -61,7 +61,7 @@ Tokens and estimated cost per session × model; sub-agent usage is folded into i
 
 ## Privacy & security
 
-- **Fully local**: data stays in the app's own data folder. No server, no account, no cloud sync, no analytics.
+- **Local-first**: usage data and settings stay in the app's own data folder. No server, no account, no cloud sync, no analytics. The only network calls are the quota / balance checks in the table above and the update check below, and each can be turned off.
 - **Metadata only**: from session logs it reads time, model, token counts, session id and working-folder name. **It never reads, stores or shows conversation content or titles.**
 - **Opt-in, item by item**: on first launch it lists what each item reads and which address it contacts. Items you don't allow are never read (it only checks whether the tool is installed), and everything can be turned off in Settings.
 - **Credentials stay put**: Claude limits use the login Claude Code already saved, used in memory only — never copied, logged or displayed. A DeepSeek key you paste goes into the system credential store / Keychain.
@@ -136,7 +136,7 @@ npx tauri build --config src-tauri/tauri.no-updater.conf.json
 ```
 
 - Local builds need `--config src-tauri/tauri.no-updater.conf.json`: without the updater signing key, a plain `npx tauri build` fails at the last step with "A public key has been found, but no private key". The resulting app is complete; it just ships without auto-update files.
-- Official installers are built on GitHub Actions (`.github/workflows/release.yml`, with updater signatures); macOS notes in [docs/dev/macos.md](docs/dev/macos.md).
+- Official installers are built on GitHub Actions (`.github/workflows/release.yml`, with updater signatures); macOS notes in [docs/dev/macos.md](docs/dev/macos.md), release steps in [docs/dev/release.md](docs/dev/release.md) (Chinese).
 
 ## License & credits
 
