@@ -86,7 +86,7 @@ irm https://raw.githubusercontent.com/Gangtiedaguanzi/fullbar/main/install.ps1 |
 curl -fsSL https://raw.githubusercontent.com/Gangtiedaguanzi/fullbar/main/install.sh | sh
 ```
 
-It downloads the latest release, installs it and opens it in a few seconds; run it again to update. Files fetched from the command line carry no "downloaded from the internet" mark, so you won't hit the system prompts described in option 2 (the installer itself is still not code-signed). The scripts are a few dozen lines; read them first if you like: [install.ps1](install.ps1), [install.sh](install.sh).
+It downloads the latest release, installs it and opens it in a few seconds; run it again to update. On a Mac, if an earlier double-click was blocked, click **Done** on that message first, then run the command. Files fetched from the command line carry no "downloaded from the internet" mark, so you won't hit the system prompts described in option 2 (the installer itself is still not code-signed). The scripts are a few dozen lines; read them first if you like: [install.ps1](install.ps1), [install.sh](install.sh).
 
 **Let an AI install it**: send this to an AI agent that can run commands on your computer (Codex, Claude Code, ...):
 

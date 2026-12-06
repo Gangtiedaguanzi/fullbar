@@ -86,7 +86,7 @@ irm https://raw.githubusercontent.com/Gangtiedaguanzi/fullbar/main/install.ps1 |
 curl -fsSL https://raw.githubusercontent.com/Gangtiedaguanzi/fullbar/main/install.sh | sh
 ```
 
-它会自动下载最新版、装好并打开，十几秒完成；以后要更新，再运行一次。命令行下载的文件不带"来自互联网"的标记，所以不会遇到方法二里的系统拦截（安装包本身同样没有代码签名）。脚本只有几十行，可以先看再运行：[install.ps1](install.ps1)、[install.sh](install.sh)。
+它会自动下载最新版、装好并打开，十几秒完成；以后要更新，再运行一次。Mac 上如果之前双击打开被拦过，先在那个提示上点“完成”，再运行这行命令。命令行下载的文件不带"来自互联网"的标记，所以不会遇到方法二里的系统拦截（安装包本身同样没有代码签名）。脚本只有几十行，可以先看再运行：[install.ps1](install.ps1)、[install.sh](install.sh)。
 
 **让 AI 帮你装**：把下面这段话发给能操作你电脑的 AI 助手（Codex、Claude Code 等）：
 
