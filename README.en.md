@@ -165,6 +165,15 @@ npx tauri build --config src-tauri/tauri.no-updater.conf.json
 - Local builds need `--config src-tauri/tauri.no-updater.conf.json`: without the updater signing key, a plain `npx tauri build` fails at the last step with "A public key has been found, but no private key". The resulting app is complete; it just ships without auto-update files.
 - Official installers are built on GitHub Actions (`.github/workflows/release.yml`, with updater signatures); macOS notes in [docs/dev/macos.md](docs/dev/macos.md), release steps in [docs/dev/release.md](docs/dev/release.md) (Chinese).
 
+## Sponsor
+
+If FullBar helps you, you can buy the author a coffee (WeChat Pay / Alipay only for now).
+
+<p align="center">
+  <img src="docs/images/sponsor-wechat.png" width="200" alt="WeChat Pay QR code">
+  <img src="docs/images/sponsor-alipay.jpg" width="200" alt="Alipay QR code">
+</p>
+
 ## License & credits
 
 [MIT](LICENSE). Derived from [codex-cockpit](https://github.com/HouSiyuan2001/codex-cockpit), itself based on [Quota Float](https://github.com/silverlion2/quota-float); upstream notices are kept in LICENSE. Third-party notices: [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).

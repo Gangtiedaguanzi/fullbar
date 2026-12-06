@@ -166,6 +166,15 @@ npx tauri build --config src-tauri/tauri.no-updater.conf.json
 - 界面预览单文件：`npm run build && node scripts/build-preview.mjs <输出.html>`。
 - 正式发布的安装包由 GitHub Actions 打（`.github/workflows/release.yml`，带更新签名），macOS 说明见 [docs/dev/macos.md](docs/dev/macos.md)，发版步骤见 [docs/dev/release.md](docs/dev/release.md)。
 
+## 赞助
+
+觉得好用，可以请作者喝杯咖啡。
+
+<p align="center">
+  <img src="docs/images/sponsor-wechat.png" width="200" alt="微信收款码">
+  <img src="docs/images/sponsor-alipay.jpg" width="200" alt="支付宝收款码">
+</p>
+
 ## 许可证与致谢
 
 [MIT](LICENSE)。基于 [codex-cockpit](https://github.com/HouSiyuan2001/codex-cockpit) 修改，它又基于 [Quota Float](https://github.com/silverlion2/quota-float)，上游的许可证声明保留在 LICENSE 里；第三方声明见 [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)。
