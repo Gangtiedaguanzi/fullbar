@@ -1247,14 +1247,16 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 
 // ------------------------------------------------------------------ 启动
 
-fn load_settings(path: &PathBuf) -> Settings {
-    fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+/// 设置文件不存在、读不出或解析失败：None
+fn load_settings(path: &PathBuf) -> Option<Settings> {
+    fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok())
 }
 
-/// M4 之前就在用的老用户（数据目录里有旧设置或账本、设置文件没有版本号）：之前用过的各项视为已同意，不弹欢迎页。
+/// M4 之前就在用的老用户（读到了设置文件、但没有授权和版本号）：之前用过的各项视为已同意，不弹欢迎页。
+/// 设置文件不存在、读不出或坏了（from_file = false）一律按新装处理、弹欢迎页，哪怕目录里有账本。
 /// 返回是否做了这次升级（要存一次设置）。
-fn migrate_settings(settings: &mut Settings, data_dir: &std::path::Path) -> bool {
-    let upgraded = settings.consent.is_none() && settings.schema < SETTINGS_SCHEMA && consent::is_existing_install(data_dir);
+fn migrate_settings(settings: &mut Settings, from_file: bool) -> bool {
+    let upgraded = from_file && settings.consent.is_none() && settings.schema < SETTINGS_SCHEMA;
     if upgraded {
         settings.consent = Some(Consent::upgraded());
     }
@@ -1335,9 +1337,11 @@ pub fn run() {
             // 改名（Usage Cockpit → FullBar）后数据目录换了位置：第一次启动把旧目录里的设置和账本复制过来
             consent::migrate_legacy_dir(&data_dir);
             let settings_path = data_dir.join("settings.json");
-            let mut settings = load_settings(&settings_path);
-            // M4 之前就在用的老用户：之前用过的各项视为已同意，不弹欢迎页（必须在任何东西写进数据目录之前判断）
-            let upgraded = migrate_settings(&mut settings, &data_dir);
+            let loaded = load_settings(&settings_path);
+            let from_file = loaded.is_some();
+            let mut settings = loaded.unwrap_or_default();
+            // M4 之前就在用的老用户：之前用过的各项视为已同意，不弹欢迎页
+            let upgraded = migrate_settings(&mut settings, from_file);
             // 授权要在各平台开始读之前就位：没同意之前一个文件都不读
             consent::set(settings.consent.clone());
             let needs_welcome = settings.consent.is_none();
@@ -1507,8 +1511,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let old = r#"{"capsule_pos":[1,2],"capsule_at":{},"capsule_mon":null,"folded":false,"pinned":true,"claude_renew":false}"#;
         fs::write(d.path().join("settings.json"), old).unwrap();
-        let mut s = load_settings(&d.path().join("settings.json"));
-        assert!(migrate_settings(&mut s, d.path()));
+        let mut s = load_settings(&d.path().join("settings.json")).unwrap();
+        assert!(migrate_settings(&mut s, true));
         let c = s.consent.clone().unwrap();
         assert!(c.codex && c.claude_quota && c.ds_balance && !c.ds_harness_key);
         assert!(!s.claude_renew, "老用户的续期开关保持原样");
@@ -1518,11 +1522,29 @@ mod tests {
         // 新用户：没点"开始使用"就退出过（设置文件已写、带 schema）→ 下次仍显示欢迎页
         let d2 = tempfile::tempdir().unwrap();
         let mut fresh = Settings::default();
-        assert!(!migrate_settings(&mut fresh, d2.path()));
+        assert!(!migrate_settings(&mut fresh, false));
         fs::write(d2.path().join("settings.json"), serde_json::to_vec(&fresh).unwrap()).unwrap();
-        let mut again = load_settings(&d2.path().join("settings.json"));
-        assert!(!migrate_settings(&mut again, d2.path()));
+        let mut again = load_settings(&d2.path().join("settings.json")).unwrap();
+        assert!(!migrate_settings(&mut again, true));
         assert!(again.consent.is_none());
+    }
+
+    #[test]
+    fn broken_or_missing_settings_shows_welcome() {
+        // 设置文件坏了、空了或被删了，目录里还有账本：按新装处理，弹欢迎页，授权一项都不默认打开
+        for content in [Some("{\"folded\":tru"), Some(""), None] {
+            let d = tempfile::tempdir().unwrap();
+            fs::write(d.path().join("codex-ledger.json"), b"{}").unwrap();
+            let path = d.path().join("settings.json");
+            if let Some(c) = content {
+                fs::write(&path, c).unwrap();
+            }
+            let loaded = load_settings(&path);
+            let from_file = loaded.is_some();
+            let mut s = loaded.unwrap_or_default();
+            assert!(!migrate_settings(&mut s, from_file), "{content:?}");
+            assert!(s.consent.is_none() && s.schema == SETTINGS_SCHEMA, "{content:?}");
+        }
     }
 
     #[test]

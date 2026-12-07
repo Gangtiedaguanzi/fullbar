@@ -80,6 +80,9 @@
   --ok-text: #34D85E;
   --low-text: #FFD60A;
   --critical-text: #FF6961;
+  /* 小字（状态胶囊、总览卡那行字）再亮一档：Windows 中等亮度壁纸上也 ≥ 4.5:1；大数字、胶囊照旧用上面的 */
+  --ok-text-sm: #5AE47B;
+  --critical-text-sm: #FFA8A0;
   --level-none: rgb(var(--fg) / .3);
   /* 总览 / 任务页的中性强调色 */
   --neutral-accent: #E5E5EA;
@@ -172,6 +175,8 @@
   --ok-text: #146128;
   --low-text: #804A00;
   --critical-text: #A80016;
+  --ok-text-sm: var(--ok-text);
+  --critical-text-sm: var(--critical-text);
   --level-none: rgb(var(--fg) / .22);
   --neutral-accent: #6E6E73;
   --codex: #1E8FC4;
@@ -205,10 +210,10 @@
 :root[data-theme=light] [data-platform=agy] { --h1: #80a0d1; --h2: #638ac7; --h3: #426bad; --h4: #274c87; }
 :root[data-theme=light] [data-platform=ds] { --h1: #859be0; --h2: #6a83d9; --h3: #4b64bf; --h4: #304498; }
 :root[data-theme=light] [data-platform=overview], :root[data-theme=light] [data-platform=tasks] { --h1: #9e9ea1; --h2: #89898b; --h3: #6b6b6e; --h4: #4d4d4f; }
-[data-level=ok] { --level: var(--ok); --level-text: var(--ok-text); }
-[data-level=low] { --level: var(--low); --level-text: var(--low-text); }
-[data-level=critical] { --level: var(--critical); --level-text: var(--critical-text); }
-[data-level=none] { --level: var(--level-none); --level-text: var(--ink-2); }
+[data-level=ok] { --level: var(--ok); --level-text: var(--ok-text); --level-text-sm: var(--ok-text-sm); }
+[data-level=low] { --level: var(--low); --level-text: var(--low-text); --level-text-sm: var(--low-text); }
+[data-level=critical] { --level: var(--critical); --level-text: var(--critical-text); --level-text-sm: var(--critical-text-sm); }
+[data-level=none] { --level: var(--level-none); --level-text: var(--ink-2); --level-text-sm: var(--ink-2); }
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
@@ -373,7 +378,7 @@ h3, h4, p, dl, dd { margin: 0; }
 .big[data-level=critical] .n.num:not(.dim) { color: var(--level-text); }
 .big .n.st { font-size: 28px; color: var(--ink-3); letter-spacing: 0; }
 /* 状态词：圆点 + 词，同色淡底，像系统里的状态胶囊 */
-.lvl { display: inline-flex; align-items: center; gap: 5px; margin-top: 6px; padding: 3px 9px 3px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; line-height: 1.3; white-space: nowrap; color: var(--level-text);
+.lvl { display: inline-flex; align-items: center; gap: 5px; margin-top: 6px; padding: 3px 9px 3px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; line-height: 1.3; white-space: nowrap; color: var(--level-text-sm);
   background: color-mix(in srgb, var(--level) 13%, transparent); box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--level) 30%, transparent); }
 .lvl::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--level); box-shadow: 0 0 6px var(--level); }
 /* 额度来源出问题时（需重新登录 / 未运行 / 未设置）：状态词用中性灰，不用电量色 */
@@ -509,7 +514,8 @@ h3, h4, p, dl, dd { margin: 0; }
 .grid4 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; flex: none; align-content: start; }
 .grid4 > .pc:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .grid4.n2 { grid-template-columns: minmax(0, 1fr); }
-.pc[data-level=low] .row .t, .pc[data-level=critical] .row .t, .pc[data-level=critical] .row .n.num { color: var(--level-text); }
+.pc[data-level=low] .row .t, .pc[data-level=critical] .row .t { color: var(--level-text-sm); }
+.pc[data-level=critical] .row .n.num { color: var(--level-text); }
 .pc .row .n.dim { opacity: .5; }
 .pc .row .t.st { color: var(--ink-2); }
 .pc .row .t .wl { font-weight: 600; color: var(--ink-2); margin-right: 5px; }
