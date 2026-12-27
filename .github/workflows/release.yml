@@ -1,6 +1,6 @@
 # 打包：Windows 安装程序（NSIS，带 WebView2 引导安装）+ macOS universal dmg（未签名，ad-hoc）。
 # - 推送 v* 标签：建一个草稿 Release，上传安装包和自动更新用的 latest.json（检查无误后手动发布）。
-# - 手动运行（workflow_dispatch）：只打包，安装包作为这次运行的附件（Artifacts）下载，不建 Release。
+# - 手动运行默认只生成 Artifacts。仅当已有同版本的 Windows 草稿时才可选 Intel Mac 补包。
 # 自动更新的签名私钥只在仓库 Secrets 里（TAURI_SIGNING_PRIVATE_KEY）；没设时照常打包，只是不带更新签名。
 name: Release
 
@@ -8,30 +8,56 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      complete_macos:
+        description: Complete a Windows-only draft from its original tag on a hosted Intel Mac
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
   build:
+    if: ${{ !inputs.complete_macos || (github.ref == 'refs/heads/main' && github.repository == 'Gangtiedaguanzi/fullbar') }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            label: windows-x64
-            args: --bundles nsis
-          - os: macos-latest
-            label: macos-universal
-            args: --target universal-apple-darwin --bundles app,dmg
+        os: ${{ fromJSON(inputs.complete_macos && '["macos-15-intel"]' || '["windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - name: Check the existing draft and pin its original source
+        if: inputs.complete_macos
+        id: draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version' src-tauri/tauri.conf.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          win="FullBar_${version}_x64-setup.exe"
+          draft=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json databaseId,isDraft,assets)
+          jq -e --arg win "$win" '.isDraft and (([.assets[].name] | sort) == ([$win, ($win + ".sig"), "latest.json"] | sort))' <<< "$draft"
+          comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tag...$GITHUB_SHA")
+          jq -e '(.status == "ahead" or .status == "identical") and (.files | length < 300) and all(.files[]; .filename | startswith(".github/workflows/"))' <<< "$comparison"
+          echo "sha=$(jq -er '.base_commit.sha' <<< "$comparison")" >> "$GITHUB_OUTPUT"
+          echo "id=$(jq -er '.databaseId' <<< "$draft")" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.complete_macos
+        with:
+          ref: ${{ steps.draft.outputs.sha }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -47,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
-          key: ${{ matrix.label }}
+          key: ${{ runner.os == 'macOS' && 'macos-universal' || 'windows-x64' }}
 
       - run: npm ci
       - name: Match the release tag to the app version
@@ -75,8 +101,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
-          releaseName: FullBar ${{ github.ref_name }}
+          releaseId: ${{ steps.draft.outputs.id }}
+          tagName: ${{ steps.draft.outputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+          releaseName: FullBar ${{ steps.draft.outputs.tag || github.ref_name }}
           releaseBody: |
             **满格 FullBar · 你的 AI 电量条**
             Windows 下载 x64 安装程序，Mac 下载通用 DMG 并拖到「应用程序」。
@@ -86,7 +113,7 @@ jobs:
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
           uploadWorkflowArtifacts: true
-          args: ${{ matrix.args }} ${{ steps.sign.outputs.extra }}
+          args: ${{ runner.os == 'macOS' && '--target universal-apple-darwin --bundles app,dmg' || '--bundles nsis' }} ${{ steps.sign.outputs.extra }}
 
       - name: Verify the Windows installation on the disposable runner
         if: runner.os == 'Windows'
