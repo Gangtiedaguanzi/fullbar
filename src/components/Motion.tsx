@@ -14,9 +14,9 @@ export function Slot({ k, dir = 1, delay = 0, className, children }: { k: string
   const box = useRef<HTMLSpanElement>(null);
   const dirRef = useRef(dir);
   if (st.k !== k) {
-    // 渲染期间调整状态（React 支持的写法）：把上一次显示的内容留下来做"移出"
+    // 快切会撤销上一轮的清理计时器，只保留刚才那一层退出，不能继续累积更早的读数。
     dirRef.current = dir;
-    setSt(s => ({ k, gen: s.gen + 1, out: [...s.out, { id: s.gen, node: last.current }] }));
+    setSt(s => ({ k, gen: s.gen + 1, out: [{ id: s.gen, node: last.current }] }));
   }
   useLayoutEffect(() => { last.current = children; });
   useLayoutEffect(() => {

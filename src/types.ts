@@ -1,3 +1,6 @@
+import type platforms from "./platforms.json";
+import type v010Consent from "./consent-v010.json";
+
 /** inp = 未缓存输入，cw = 缓存写入，cr = 缓存读取，out = 输出（含推理），rsn = 其中推理 */
 export interface Tok {
   inp: number;
@@ -48,16 +51,17 @@ export interface CodexSnapshot {
   priceCheckedAt: string;
 }
 
-export type PlatformId = "overview" | "codex" | "claude" | "agy" | "ds";
-export type SourceId = Exclude<PlatformId, "overview">;
+export type SourceId = keyof typeof platforms;
+export type PlatformId = "overview" | SourceId;
 
 /**
  * 额度来源的状态（界面只显示状态词，解释在悬停提示里）。
+ * waiting 表示等待下次额度查询，例如本机套餐变化后不能沿用旧额度。
  * ok 有数据；loading 正在取；login 未登录（找不到凭据）；expired 登录过期 / 401；
  * not-running 本机服务没开（Antigravity）；no-key 没设 API key（DeepSeek）；
  * unsupported 这一版取不到（Antigravity 不在命令行里给令牌）；error 暂时取不到；off 用户没授权（欢迎页 / 设置里关着）
  */
-export type QuotaState = "ok" | "loading" | "login" | "expired" | "not-running" | "no-key" | "unsupported" | "error" | "off";
+export type QuotaState = "ok" | "loading" | "waiting" | "login" | "expired" | "not-running" | "no-key" | "unsupported" | "error" | "off";
 
 /** 一个额度窗口：Codex / Claude 的周、5 小时、按模型周限；Antigravity 的一组模型 */
 export interface Limit {
@@ -79,8 +83,10 @@ export interface Balance {
 /** 各平台统一的快照（Codex 由 CodexSnapshot 转换） */
 export interface PlatformSnapshot {
   platform: SourceId;
+  /** 前端派生。明确只授权 DeepSeek 余额，不展示本地会话。 */
+  balanceOnly?: boolean;
   /** off：用户没授权读这个平台的本机记录 */
-  status: "starting" | "scanning" | "ready" | "missing" | "off";
+  status: "starting" | "scanning" | "ready" | "partial" | "missing" | "off";
   homeLabel: string;
   progress: [number, number] | null;
   scannedAtMs: number | null;
@@ -108,7 +114,19 @@ export type Snapshots = Record<SourceId, PlatformSnapshot | null>;
 
 export type Material = "acrylic" | "mica" | "vibrancy" | "none" | "browser";
 
+export interface Desktop {
+  capsuleVisible: boolean;
+  menuPercent: boolean;
+  panelPinned: boolean;
+  idleMinutes: 0 | 1 | 5;
+}
+
 export interface UiState {
+  desktop: Desktop;
+  panelGeneration: number;
+  idleRevision: number;
+  saveFailed?: boolean;
+  hiddenPlatforms: SourceId[];
   material: Material;
   pinned: boolean;
   folded: boolean;
@@ -124,33 +142,20 @@ export interface UiState {
 }
 
 /** 授权：每个平台读什么、连什么（欢迎页一次同意，设置里随时改） */
-export interface Consent {
-  codex: boolean;
-  claude: boolean;
-  claudeQuota: boolean;
-  agy: boolean;
-  agyQuota: boolean;
-  ds: boolean;
-  dsBalance: boolean;
-  dsHarnessKey: boolean;
-  updates: boolean;
-}
+export type Consent = Record<SourceId | keyof typeof v010Consent, boolean>;
 
 /** 本机装了哪些工具（只看目录和程序在不在） */
-export interface Tools {
-  codex: boolean;
-  claude: boolean;
+export interface Tools extends Record<SourceId, boolean> {
   claudeCli: boolean;
   /** 找到了 Claude Code 的登录（Mac 只看钥匙串条目在不在）；null：后台没查 */
   claudeLogin: boolean | null;
-  agy: boolean;
-  ds: boolean;
   dsHarnessKey: boolean;
 }
 
 export type ConnectState = "idle" | "waiting" | "done" | "failed" | "no-cli";
 
 export interface Setup {
+  pendingPlatforms: SourceId[];
   /** null：显示欢迎页 */
   consent: Consent | null;
   defaults: Consent;

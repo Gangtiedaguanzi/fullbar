@@ -113,10 +113,6 @@ impl CodexSource {
         Self { sc, path: ledger_path, label }
     }
 
-    pub fn initial(&self, now: i64) -> PlatformSnapshot {
-        build_snapshot(&self.sc.ledger, "starting", &self.label, None, None, 0, now)
-    }
-
     /// 一次性导入外部账本（见 core::import）
     fn import_once(&mut self, now: i64) -> bool {
         if self.sc.ledger.imported.is_some() {

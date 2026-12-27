@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { balanceLevel, CODEX_REFRESH_TIP, connectedSources, fromCodex, isConnected, levelWord, limitTag, mergeSnapshots, platformView, QUOTA_STATE_TIP, quotaStale, headline, readPct, stateLabel, windowView } from "./view";
 import { AGY_STATES, CLAUDE_STATES, CODEX_STATES, DS_STATES, mockAgy, mockClaude, mockDs, mockSnapshot, mockSnapshots } from "./mock";
 import { fPlan, fProgress, progressPct, tokStr } from "./format";
-import { overviewView } from "./view";
+import { overviewView, visibleSnapshots } from "./view";
 
 const NOW = new Date(2026, 0, 15, 15, 0).getTime();
 const codexView = (s: Parameters<typeof mockSnapshot>[0]) => platformView(fromCodex(mockSnapshot(s, NOW), NOW), NOW);
@@ -87,7 +87,7 @@ describe("platformView", () => {
       if (v.short) expect(v.primary).not.toBeNull();
       if (v.primary) expect(headline(v)!.remaining).toBeLessThanOrEqual(v.primary.remaining);
     }
-    for (const c of codex) for (const cl of claude) for (const a of agy) for (const d of ds) overviewView({ codex: c, claude: cl, agy: a, ds: d }, NOW);
+    for (const c of codex) for (const cl of claude) for (const a of agy) for (const d of ds) overviewView({ grok: null, workbuddy: null, codex: c, claude: cl, agy: a, ds: d }, NOW);
   });
 
   it("套餐名：认识的换正式写法，倍数保持 20x", () => {
@@ -99,8 +99,38 @@ describe("platformView", () => {
     expect(v.primary?.id).toBe("weekly");
     expect(v.primary?.remaining).toBe(19);
     expect(v.short?.id).toBe("five_hour");
-    expect(v.others.map(l => l.label)).toEqual(["5 小时"]);
+    expect(v.others.map(l => l.label)).toEqual(["5 小时", "Claude/GPT 本周", "Claude/GPT 5 小时"]);
+    expect(v.others[2].remaining).toBe(12);
     expect(platformView(mockAgy("unsupported", NOW), NOW).primary).toBeNull();
+  });
+
+  it("Antigravity 离线保留各窗口的实测值，跨重置时间也不推算 100%", () => {
+    const snapshot = mockAgy("cached", NOW);
+    for (const quotaState of ["waiting", "not-running", "unsupported", "error"] as const) {
+      const v = platformView({ ...snapshot, quotaState }, NOW + 8 * 86_400_000);
+      expect(quotaStale(v)).toBe(true);
+      expect(v.quotaObservedMs).toBe(NOW - 86_400_000);
+      expect(v.primary).toMatchObject({ remaining: 69, inferred: false, leftMs: null, resetsAtMs: null });
+      expect(v.short).toMatchObject({ remaining: 88, inferred: false, leftMs: null, resetsAtMs: null });
+      expect(headline(v)).toBe(v.primary);
+    }
+    const zero = platformView({ ...snapshot, limits: [{ ...snapshot.limits[1], usedPercent: 100 }] }, NOW);
+    expect(headline(zero)?.remaining).toBe(0);
+    const fresh = platformView(mockAgy("normal", NOW), NOW);
+    expect(quotaStale(fresh)).toBe(false);
+    expect(fresh.short?.leftMs).toBeGreaterThan(0);
+  });
+
+  it("Antigravity 没有可读日志时，已有额度仍可看，隐藏或关闭授权后不可看", () => {
+    const agy = { ...mockAgy("cached", NOW), status: "missing" as const };
+    const raw = { agy, codex: null, claude: null, ds: null, grok: null, workbuddy: null };
+    const visible = visibleSnapshots(raw, []).agy;
+    expect(visible).toBeTruthy();
+    expect(isConnected(platformView(visible!, NOW))).toBe(true);
+    expect(visibleSnapshots(raw, ["agy"]).agy).toBeNull();
+    expect(visibleSnapshots(raw, [], null).agy).toBeNull();
+    expect(visibleSnapshots({ ...raw, agy: { ...agy, limits: [] } }, []).agy).toBeNull();
+    expect(visibleSnapshots({ ...raw, agy: { ...agy, quotaState: "off" } }, []).agy).toBeNull();
   });
 
   it("DeepSeek：没有额度、显示余额；价格全未知时记为未知，不当 0", () => {
@@ -114,18 +144,39 @@ describe("platformView", () => {
     expect(unknown.cost30).toBeNull();
   });
 
+  it("今日缺价、零用量与近 30 天的成本分别判断", () => {
+    const s = fromCodex(mockSnapshot("normal", NOW));
+    const [prev, today] = s.days.slice(-2);
+    const used = { inp: 12, out: 0, cr: 0, cw: 0, rsn: 0 };
+    const zero = { ...used, inp: 0 };
+    const withUsage = { ...s, days: [
+      { ...prev, tok: used, cost: 2, unpriced: 0 }, { ...today, tok: zero, cost: 0, unpriced: 0 },
+    ] };
+    const ds = { ...mockDs("normal", NOW), days: [{ ...today, tok: used, cost: null, unpriced: 12 }] };
+    const sum = mergeSnapshots({ codex: withUsage, ds, grok: null, workbuddy: null, claude: null, agy: null })!;
+    const v = platformView(sum, NOW);
+    expect(v.cost30).toBe(2);
+    expect(v.cost1).toBeNull();
+    expect(v.costDays[1]).toMatchObject({ known: false, cost: null, unpriced: 12 });
+    const prior = platformView({ ...s, days: [
+      { ...prev, tok: used, cost: null, unpriced: 12 }, withUsage.days[1],
+    ] }, NOW);
+    expect(prior.costUnknown).toBe(true);
+    expect(prior.cost1).toBe(0);
+  });
+
   it("总览：按日期相加，只要有一个平台有记录就算有记录", () => {
     const codex = fromCodex(mockSnapshot("normal", NOW));
     const d0 = mockDs("normal", NOW);
     // 让 DeepSeek 整段没价：总览成本只加 Codex 的，缺价部分进 unpriced
     const ds = { ...d0, days: d0.days.map(d => (d.tok ? { ...d, cost: null } : d)) };
-    const m = mergeSnapshots({ codex, claude: null, agy: null, ds })!;
+    const m = mergeSnapshots({ grok: null, workbuddy: null, codex, claude: null, agy: null, ds })!;
     const day = (s: typeof codex, k: string) => s.days.find(d => d.day === k)!;
     const k = codex.days[codex.days.length - 3].day;
     const a = day(codex, k).tok!, b = day(ds, k).tok!;
     expect(day(m, k).tok!.cr).toBe(a.cr + b.cr);
     expect(day(m, k).cost).toBeCloseTo(day(codex, k).cost!);
-    const allMissing = mergeSnapshots({ codex: fromCodex(mockSnapshot("missing", NOW)), claude: null, agy: null, ds: null });
+    const allMissing = mergeSnapshots({ grok: null, workbuddy: null, codex: fromCodex(mockSnapshot("missing", NOW)), claude: null, agy: null, ds: null });
     expect(allMissing).toBeNull();
   });
 });
@@ -160,14 +211,15 @@ describe("修补：单位、状态词、已连接", () => {
     expect(balanceLevel({ amount: 3.2, currency: "USD", granted: 3.2, toppedUp: 0 })).toBeNull();
   });
 
-  it("没装、没授权的平台不算已连接；一个都没连时全部显示", () => {
+  it("没装、没授权、未返回快照的平台都不占位", () => {
     const pv = (s: Parameters<typeof platformView>[0]) => platformView(s, NOW);
-    const views = { codex: codexView("normal"), claude: pv(mockClaude("normal", NOW)), agy: pv(mockAgy("missing", NOW)), ds: pv(mockDs("noauth", NOW)) };
+    const views = { grok: null, workbuddy: null, codex: codexView("normal"), claude: pv(mockClaude("normal", NOW)), agy: pv(mockAgy("missing", NOW)), ds: pv(mockDs("noauth", NOW)) };
     expect(connectedSources(views)).toEqual(["codex", "claude"]);
     // DeepSeek 没有本机记录但设了 key：算已连接
     expect(isConnected({ ...pv(mockDs("missing", NOW)), keySaved: true })).toBe(true);
-    const none = { codex: codexView("missing"), claude: pv(mockClaude("missing", NOW)), agy: pv(mockAgy("missing", NOW)), ds: pv(mockDs("missing", NOW)) };
-    expect(connectedSources(none)).toEqual(["codex", "claude", "agy", "ds"]);
+    const none = { grok: null, workbuddy: null, codex: codexView("missing"), claude: pv(mockClaude("missing", NOW)), agy: pv(mockAgy("missing", NOW)), ds: pv(mockDs("missing", NOW)) };
+    expect(connectedSources(none)).toEqual([]);
+    expect(isConnected(null)).toBe(false);
   });
 });
 

@@ -4,88 +4,150 @@
 //! 升级上来的老用户（M4 之前就装过、已经在用）：之前用过的各项视为已同意，不再弹欢迎页；
 //! 只有"读 DeepSeek Harness 保存的 key"这一项默认关（这台开发机的用户说过不读那个文件）。
 
-use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::{LazyLock, RwLock};
 
+use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use super::snapshot::PlatformSnapshot;
+use crate::platforms::PLATFORMS;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// 设置文件和前端继续使用 0.1.0 的扁平键。没有授权时、设置缺项时一律关闭。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Consent {
-    /// Codex 本机日志（用量、额度、套餐都来自本机日志，不联网）
-    pub codex: bool,
-    /// Claude Code 本机日志
-    pub claude: bool,
-    /// Claude 额度：读 Claude Code 的登录信息 → api.anthropic.com
-    pub claude_quota: bool,
-    /// Antigravity 本机记录和项目名
-    pub agy: bool,
-    /// Antigravity 额度：连本机 language_server（127.0.0.1）
-    pub agy_quota: bool,
-    /// DeepSeek Harness 本机会话
-    pub ds: bool,
-    /// DeepSeek 余额：api.deepseek.com
-    pub ds_balance: bool,
-    /// 读 DeepSeek Harness 保存的 API key（`$DSH_HOME/.credentials.yaml` 里的 DEEPSEEK_API_KEY）
+    #[serde(flatten, deserialize_with = "read_grants")]
+    grants: BTreeMap<&'static str, bool>,
+    /// 读 DeepSeek Harness 保存的 API key
     pub ds_harness_key: bool,
     /// 检查更新：github.com
     pub updates: bool,
 }
 
-impl Default for Consent {
-    /// 欢迎页的默认勾选：全部打开
-    fn default() -> Self {
-        Self { codex: true, claude: true, claude_quota: true, agy: true, agy_quota: true, ds: true, ds_balance: true, ds_harness_key: true, updates: true }
+fn grant_keys() -> impl Iterator<Item = &'static str> {
+    PLATFORMS.iter().flat_map(|p| std::iter::once(p.id).chain(p.quota.filter(|&q| q != p.id)))
+}
+
+fn read_grants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<&'static str, bool>, D::Error> {
+    // 不能先收进普通 Map，重复键会静默覆盖之前的拒绝。与旧版一样，重复或类型错误时走坏设置处理。
+    struct Grants;
+    impl<'de> Visitor<'de> for Grants {
+        type Value = BTreeMap<&'static str, bool>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("platform permissions")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut grants = BTreeMap::new();
+            while let Some(name) = map.next_key::<String>()? {
+                let Some(key) = grant_keys().find(|&k| k == name) else {
+                    map.next_value::<IgnoredAny>()?;
+                    continue;
+                };
+                if grants.insert(key, map.next_value::<bool>()?).is_some() {
+                    return Err(M::Error::duplicate_field(key));
+                }
+            }
+            for key in grant_keys() {
+                grants.entry(key).or_insert(false);
+            }
+            Ok(grants)
+        }
     }
+    d.deserialize_map(Grants)
 }
 
 impl Consent {
-    /// 还没同意时：什么都不做
-    pub const NONE: Self = Self { codex: false, claude: false, claude_quota: false, agy: false, agy_quota: false, ds: false, ds_balance: false, ds_harness_key: false, updates: false };
+    /// 固定 0.1.0 的预选项，和前端示例共用。新增平台不要追加到旧版文件，缺项按关闭解析。
+    pub fn welcome_defaults() -> Self {
+        static DEFAULTS: LazyLock<Consent> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../src/consent-v010.json")).expect("invalid 0.1.0 consent defaults")
+        });
+        DEFAULTS.clone()
+    }
 
-    /// M4 之前装过的老用户：之前用过的各项视为已同意；Harness 的 key 文件之前从来不读，保持关
+    /// M4 之前的老用户只继承当时已有的权限，不启用 Harness 的 key 文件。
     pub fn upgraded() -> Self {
-        Self { ds_harness_key: false, ..Self::default() }
+        Self { ds_harness_key: false, ..Self::welcome_defaults() }
     }
 
-    /// 某个平台的本机记录（日志扫描）
     pub fn usage(&self, platform: &str) -> bool {
-        match platform {
-            "codex" => self.codex,
-            "claude" => self.claude,
-            "agy" => self.agy,
-            "ds" => self.ds,
-            _ => false,
+        PLATFORMS.iter().any(|p| p.id == platform) && self.grants.get(platform).copied().unwrap_or(false)
+    }
+
+    pub fn quota(&self, platform: &str) -> bool {
+        PLATFORMS.iter().find(|p| p.id == platform).and_then(|p| p.quota)
+            .and_then(|key| self.grants.get(key)).copied().unwrap_or(false)
+    }
+
+    /// 未确认的工具即使带着旧版的预选值，也不能触发日志、额度或子权限。
+    pub fn restrict_to(&mut self, reviewed: &BTreeSet<String>, standalone_balance: bool) {
+        for p in PLATFORMS.iter().filter(|p| !reviewed.contains(p.id)) {
+            self.grants.insert(p.id, false);
+            if !(p.id == "ds" && standalone_balance) {
+                if let Some(key) = p.quota {
+                    self.grants.insert(key, false);
+                }
+            }
+        }
+        // 关掉余额时一并撤销子权限，重新开启余额不能自动恢复读取 Harness 的授权。
+        if !reviewed.contains("ds") || !self.quota("ds") {
+            self.ds_harness_key = false;
         }
     }
 
-    /// 某个平台的额度 / 余额（Codex 的额度来自本机日志，跟着本机记录走）
-    pub fn quota(&self, platform: &str) -> bool {
-        match platform {
-            "codex" => self.codex,
-            "claude" => self.claude_quota,
-            "agy" => self.agy_quota,
-            "ds" => self.ds_balance,
-            _ => false,
+    /// 只更新点击的权限，避免较早打开的表单覆盖其他平台的选择。
+    pub fn copy_key(&mut self, key: &str, choice: &Self) -> Result<(), String> {
+        match key {
+            "dsHarnessKey" => self.ds_harness_key = choice.ds_harness_key,
+            "updates" => self.updates = choice.updates,
+            _ => {
+                let name = grant_keys().find(|&k| k == key).ok_or("未知权限")?;
+                self.grants.insert(name, choice.grants.get(name).copied().unwrap_or(false));
+            }
         }
+        Ok(())
+    }
+
+    pub fn copy_platform(&mut self, p: &crate::platforms::Platform, choice: &Self) {
+        self.grants.insert(p.id, choice.usage(p.id));
+        if let Some(key) = p.quota {
+            self.grants.insert(key, choice.quota(p.id));
+        }
+        if p.id == "ds" {
+            self.ds_harness_key = choice.ds_harness_key;
+        }
+    }
+
+    pub fn changed(&self, old: &Self, id: &str) -> bool {
+        self.usage(id) != old.usage(id) || self.quota(id) != old.quota(id)
+            || (id == "ds" && self.ds_harness_key != old.ds_harness_key)
     }
 
     /// 推给前端之前：关掉的部分不显示（本机记录关了 → status=off；额度关了 → quotaState=off，不带旧额度）
     pub fn apply(&self, s: &mut PlatformSnapshot) {
         if !self.usage(s.platform) {
             s.status = "off".into();
+            s.days.clear();
+            s.cumulative = None;
+            s.coverage_start = None;
+            s.latest_model = None;
+            s.progress = None;
+            s.failed_files = 0;
         }
         if !self.quota(s.platform) {
             s.quota_state = "off";
+            s.quota_observed_ms = None;
             s.limits.clear();
             s.balance = None;
             s.key_source = None;
             s.key_saved = false;
-            if s.platform != "codex" {
-                s.plan = None;
-            }
+            s.plan = None;
+            s.credits = None;
+            s.unlimited_credits = false;
         }
     }
 }
@@ -94,7 +156,12 @@ static CURRENT: RwLock<Option<Consent>> = RwLock::new(None);
 
 /// 当前授权；还没同意（欢迎页没点"开始使用"）时一律为 false
 pub fn get() -> Consent {
-    CURRENT.read().ok().and_then(|c| c.clone()).unwrap_or(Consent::NONE)
+    CURRENT.read().ok().and_then(|c| c.clone()).unwrap_or_default()
+}
+
+/// 长扫描每处理一个文件都要检查，直接在读锁内查，避免逐文件复制授权表。
+pub fn revoked(platform: &str) -> bool {
+    CURRENT.read().map(|c| c.as_ref().is_some_and(|c| !c.usage(platform))).unwrap_or(true)
 }
 
 pub fn decided() -> bool {
@@ -109,7 +176,7 @@ pub fn set(c: Option<Consent>) {
 
 /// 数据目录里已经有 M4 之前留下的设置或账本：老用户
 pub fn is_existing_install(data_dir: &Path) -> bool {
-    ["settings.json", "codex-ledger.json", "claude-ledger.json", "agy-ledger.json", "ds-ledger.json"].iter().any(|f| data_dir.join(f).is_file())
+    data_dir.join("settings.json").is_file() || PLATFORMS.iter().any(|p| data_dir.join(p.ledger()).is_file())
 }
 
 /// 改名前的数据目录名：标识从 app.usagecockpit.desktop 改成了 app.fullbar.desktop，数据目录跟着换了位置
@@ -148,31 +215,28 @@ pub fn migrate_legacy_dir(data_dir: &Path) -> usize {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tools {
-    pub codex: bool,
-    pub claude: bool,
+    #[serde(flatten)]
+    platforms: BTreeMap<&'static str, bool>,
     /// 找到了 claude 命令行（能一键连接 / 后台续期）
     pub claude_cli: bool,
     /// 找到了 Claude Code 的登录（Windows：登录文件；Mac：钥匙串条目在不在，不读内容、不弹窗）
     pub claude_login: Option<bool>,
-    pub agy: bool,
-    pub ds: bool,
     /// DeepSeek Harness 保存过 key（凭据文件在不在，不打开）
     pub ds_harness_key: bool,
 }
 
-fn any_dir(v: &[PathBuf]) -> bool {
-    v.iter().any(|p| p.is_dir())
+impl Tools {
+    pub fn installed(&self, id: &str) -> bool {
+        self.platforms.get(id).copied().unwrap_or(false) || (id == "claude" && self.claude_cli)
+    }
 }
 
 pub fn detect() -> Tools {
     let claude_login = Some(crate::claude::quota::has_login());
     Tools {
-        codex: crate::codex::scan::codex_home().is_some_and(|h| h.is_dir()),
-        claude: any_dir(&crate::claude::roots()),
+        platforms: PLATFORMS.iter().map(|p| (p.id, (p.installed)())).collect(),
         claude_cli: crate::claude::quota::program().is_some(),
         claude_login,
-        agy: crate::agy::homes().iter().any(|(p, _)| p.is_dir()),
-        ds: crate::ds::home().is_some_and(|h| h.is_dir()),
         ds_harness_key: crate::ds::balance::harness_file().is_some_and(|p| p.is_file()),
     }
 }
@@ -182,12 +246,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_fields_default_on_and_upgrade_keeps_harness_off() {
-        let c: Consent = serde_json::from_str(r#"{"codex":false}"#).unwrap();
-        assert!(!c.codex && c.claude && c.ds_harness_key);
-        let u = Consent::upgraded();
-        assert!(u.codex && u.claude_quota && u.updates && !u.ds_harness_key);
-        assert!(!Consent::NONE.usage("codex") && Consent::default().usage("ds") && !Consent::default().usage("x"));
+    fn welcome_upgrade_and_undecided_are_separate() {
+        let welcome = Consent::welcome_defaults();
+        let upgraded = Consent::upgraded();
+        let none = Consent::default();
+        for id in ["codex", "claude", "agy", "ds"] {
+            assert!(welcome.usage(id) && welcome.quota(id));
+            assert!(upgraded.usage(id) && upgraded.quota(id));
+            assert!(!none.usage(id) && !none.quota(id));
+        }
+        assert!(welcome.ds_harness_key && welcome.updates);
+        assert!(!upgraded.ds_harness_key && upgraded.updates);
+        assert!(!none.ds_harness_key && !none.updates);
+        assert!(!welcome.usage("claudeQuota") && !welcome.quota("unknown"));
+    }
+
+    #[test]
+    fn tools_keep_the_flat_keys_without_running_detection() {
+        let tools = Tools {
+            platforms: PLATFORMS.iter().map(|p| (p.id, p.id == "agy")).collect(),
+            claude_cli: true, claude_login: None, ds_harness_key: false,
+        };
+        let value = serde_json::to_value(tools).unwrap();
+        assert_eq!(value["agy"], true);
+        assert_eq!(value["claudeCli"], true);
+        assert!(value["claudeLogin"].is_null());
+        assert_eq!(value["dsHarnessKey"], false);
+        assert!(PLATFORMS.iter().all(|p| value[p.id].is_boolean()));
+        assert!(value.get("platforms").is_none());
+    }
+
+    #[test]
+    fn stored_consent_only_allows_explicit_registered_permissions() {
+        let c: Consent = serde_json::from_str(r#"{"codex":true,"ds":false,"unknown":true}"#).unwrap();
+        assert!(c.usage("codex") && c.quota("codex"));
+        assert!(!c.usage("ds") && !c.quota("ds") && !c.ds_harness_key);
+        assert!(!c.usage("claude") && !c.quota("claude") && !c.updates);
+        assert!(!c.usage("unknown") && !c.quota("unknown"));
+        assert!(serde_json::to_value(c).unwrap().get("unknown").is_none());
+        assert!(serde_json::from_str::<Consent>(r#"{"claudeQuota":"true"}"#).is_err());
+    }
+
+    #[test]
+    fn ambiguous_settings_cannot_reenable_a_permission() {
+        for value in [
+            r#"{"claudeQuota":false,"claudeQuota":true}"#,
+            r#"{"codex":false,"codex":true}"#,
+            r#"{"dsHarnessKey":false,"dsHarnessKey":true}"#,
+            r#"{"updates":false,"updates":true}"#,
+        ] {
+            assert!(serde_json::from_str::<Consent>(value).is_err(), "{value}");
+        }
     }
 
     #[test]

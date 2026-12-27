@@ -24,6 +24,34 @@ pub struct FileInfo {
     pub mtime_ms: i64,
 }
 
+/// 仅遍历真实目录和文件，跳过链接及 Windows 重解析点。
+pub fn plain(path: &Path) -> Option<fs::Metadata> {
+    let md = fs::symlink_metadata(path).ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if md.file_attributes() & 0x400 != 0 {
+            return None;
+        } // 也跳过目录联接点
+    }
+    (!md.is_symlink()).then_some(md)
+}
+
+pub fn directory(path: &Path) -> bool {
+    plain(path).is_some_and(|m| m.is_dir())
+}
+
+pub fn subdirs(path: &Path) -> impl Iterator<Item = PathBuf> {
+    directory(path)
+        .then(|| fs::read_dir(path).ok())
+        .flatten()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| directory(p))
+}
+
 pub fn mtime_ms(md: &fs::Metadata) -> i64 {
     md.modified()
         .ok()

@@ -2,7 +2,7 @@
 //! 从中取 `--csrf_token` 和端口；只连 127.0.0.1，放宽证书校验只用在这个本机客户端上。
 //! 进程没变就沿用上次找到的端口和令牌（只在内存里）。
 //!
-//! 只显示谷歌自家主模型（Gemini）那一组额度，Claude、OpenAI 等第三方模型的额度忽略（用户 12-05 的要求）。
+//! 胶囊、菜单栏沿用 Gemini。详情额外展示汇总中有明确标识的第三方池。
 //! 额度优先取只读的 `RetrieveUserQuotaSummary`（有"本周 + 5 小时"两个窗口）；旧版没有这个接口时，
 //! 退回 `GetUserStatus` 里每个模型的单个额度。套餐名来自 `GetUserStatus`。
 //!
@@ -145,6 +145,11 @@ fn hub_lookup(dirs: &[PathBuf], pids: &[u32]) -> Option<(u32, String, Vec<u16>)>
 }
 
 impl Finder {
+    fn remember(&mut self, s: &Server) {
+        // 进程可能先于本机服务登记出现。未就绪时同一 PID 在下次限频查询也要重新找。
+        self.cached = (s.token.is_some() && !s.ports.is_empty()).then(|| s.clone());
+    }
+
     fn find(&mut self) -> Option<Server> {
         let mut sys = System::new();
         // 第一步只取进程名
@@ -172,7 +177,7 @@ impl Finder {
         for pid in &targets {
             let Some(p) = sys.process(*pid) else { continue };
             let args: Vec<String> = p.cmd().iter().map(|s| s.to_string_lossy().to_string()).collect();
-            let token = arg(&args, "--csrf_token");
+            let token = arg(&args, "--csrf_token").filter(|t| !t.is_empty());
             let s = Server { pids: pids.clone(), pid: pid.as_u32(), token, ports: ports_from_args(&args) };
             if best.as_ref().is_none_or(|b| b.token.is_none() && s.token.is_some()) {
                 best = Some(s);
@@ -188,7 +193,7 @@ impl Finder {
         if s.token.is_some() && s.ports.is_empty() {
             s.ports = listening_ports(s.pid);
         }
-        self.cached = Some(s.clone());
+        self.remember(&s);
         Some(s)
     }
 
@@ -214,11 +219,7 @@ impl Finder {
                         let status = parse_status(&v);
                         // 额度汇总里有"本周 + 5 小时"两个窗口；新版才有，取不到就用 GetUserStatus 里的单个额度
                         let summary = call(format!("{proto}://127.0.0.1:{port}{QUOTA_SUMMARY_PATH}")).map(|s| parse_summary(&s)).unwrap_or_default();
-                        return match status {
-                            Fetch::Ok(_, plan) if !summary.is_empty() => Fetch::Ok(summary, plan),
-                            Fetch::Error if !summary.is_empty() => Fetch::Ok(summary, None),
-                            other => other,
-                        };
+                        return with_summary(status, summary);
                     }
                     Err(HttpErr::Unauthorized) => unauthorized = true,
                     Err(_) => {}
@@ -235,6 +236,20 @@ impl Finder {
     }
 }
 
+// 汇总仅有其他池时保留旧接口的 Gemini 读数，不能把 Claude 显示成 Gemini。
+fn with_summary(status: Fetch, summary: Vec<Limit>) -> Fetch {
+    let has_main = summary.iter().any(|l| !l.id.starts_with("agy_pool_"));
+    match status {
+        Fetch::Ok(_, plan) if has_main => Fetch::Ok(summary, plan),
+        Fetch::Ok(mut main, plan) => {
+            main.extend(summary);
+            Fetch::Ok(main, plan)
+        }
+        Fetch::Error if has_main => Fetch::Ok(summary, None),
+        other => other,
+    }
+}
+
 fn is_google_model(label: &str) -> bool {
     let l = label.to_ascii_lowercase();
     l.contains("gemini") && !["claude", "gpt", "openai", "oss"].iter().any(|x| l.contains(x))
@@ -242,32 +257,42 @@ fn is_google_model(label: &str) -> bool {
 
 /// 额度汇总（12-05 实测）：`response.groups[]`，每组有 displayName（如"Gemini Models""Claude and GPT models"）和
 /// `buckets[]`（bucketId 如 gemini-weekly / gemini-5h，window 为 weekly / 5h，remainingFraction，resetTime）。
-/// 只取 Gemini 那一组（第三方模型组忽略），每个窗口一条：本周、5 小时（以及可能出现的每天）。
+/// 只认有明确标识的池。Gemini 仍用原来的 id，第三方池仅用于详情，不能顶替主窗口。
 pub fn parse_summary(v: &Value) -> Vec<Limit> {
     let groups = v.pointer("/response/groups").or_else(|| v.get("groups")).and_then(Value::as_array);
-    let is_gemini = |g: &Value| {
-        let name = g.get("displayName").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-        let ids: Vec<String> = g.get("buckets").and_then(Value::as_array).into_iter().flatten().filter_map(|b| b.get("bucketId").and_then(Value::as_str).map(str::to_ascii_lowercase)).collect();
-        let third = ["claude", "gpt", "openai", "3p"].iter().any(|w| name.contains(w)) || ids.iter().any(|i| i.starts_with("3p"));
-        !third && (name.contains("gemini") || ids.iter().any(|i| i.starts_with("gemini")))
-    };
-    let Some(g) = groups.into_iter().flatten().find(|g| is_gemini(g)) else { return Vec::new() };
-    let mut out: Vec<Limit> = Vec::new();
-    for b in g.get("buckets").and_then(Value::as_array).into_iter().flatten() {
-        let window = b.get("window").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-        let (id, label, mins) = match window.as_str() {
-            "weekly" | "week" | "7d" => ("weekly", "本周", 10080),
-            "5h" | "five_hour" | "5_hour" => ("five_hour", "5 小时", 300),
-            "daily" | "day" | "1d" => ("daily", "今天", 1440),
-            _ => continue,
-        };
-        let Some(frac) = b.get("remainingFraction").and_then(Value::as_f64).filter(|f| f.is_finite()) else { continue };
-        let resets_at_ms = b.get("resetTime").and_then(Value::as_str).and_then(|r| chrono::DateTime::parse_from_rfc3339(r).ok()).map(|d| d.timestamp_millis());
-        if !out.iter().any(|l| l.id == id) {
-            out.push(Limit { id: id.into(), label: label.into(), used_percent: ((1.0 - frac) * 100.0).clamp(0.0, 100.0), window_minutes: Some(mins), resets_at_ms });
+    let mut out = Vec::<Limit>::new();
+    for g in groups.into_iter().flatten() {
+        let name = g["displayName"].as_str().unwrap_or("").to_ascii_lowercase();
+        for b in g["buckets"].as_array().into_iter().flatten() {
+            let key = b["bucketId"].as_str().unwrap_or("").to_ascii_lowercase();
+            let claude = name.contains("claude") || key.starts_with("claude");
+            let gpt = name.contains("gpt") || name.contains("openai") || key.starts_with("gpt");
+            let pool = match (claude, gpt) {
+                (true, true) => "Claude/GPT",
+                (true, _) => "Claude",
+                (_, true) => "GPT",
+                _ if key.starts_with("3p") || name.starts_with("3p") => "第三方",
+                _ if name.contains("gemini") || key.starts_with("gemini") => "",
+                _ => continue,
+            };
+            let window = b["window"].as_str().unwrap_or("").to_ascii_lowercase();
+            let (mut id, mut label, mins) = match window.as_str() {
+                "weekly" | "week" | "7d" => ("weekly".to_string(), "本周".to_string(), 10080),
+                "5h" | "five_hour" | "5_hour" => ("five_hour".to_string(), "5 小时".to_string(), 300),
+                "daily" | "day" | "1d" => ("daily".to_string(), "今天".to_string(), 1440),
+                _ => continue,
+            };
+            let Some(frac) = b["remainingFraction"].as_f64().filter(|f| (0.0..=1.0).contains(f)) else { continue };
+            if !pool.is_empty() {
+                id = format!("agy_pool_{pool}_{id}");
+                label = format!("{pool} {label}");
+            }
+            if out.iter().any(|l| l.id == id) { continue; }
+            let resets_at_ms = b["resetTime"].as_str().and_then(|r| chrono::DateTime::parse_from_rfc3339(r).ok()).map(|d| d.timestamp_millis());
+            out.push(Limit { id, label, used_percent: (1.0 - frac) * 100.0, window_minutes: Some(mins), resets_at_ms });
         }
     }
-    out.sort_by_key(|l| std::cmp::Reverse(l.window_minutes.unwrap_or(0)));
+    out.sort_by_key(|l| (l.id.starts_with("agy_pool_"), std::cmp::Reverse(l.window_minutes)));
     out
 }
 
@@ -285,16 +310,19 @@ pub fn parse_status(v: &Value) -> Fetch {
         .and_then(Value::as_str)
         .or_else(|| st.pointer("/userTier/name").and_then(Value::as_str))
         .map(String::from);
-    let configs = st.pointer("/cascadeModelConfigData/clientModelConfigs").and_then(Value::as_array).cloned().unwrap_or_default();
+    // 缺字段或半截响应不等同于账号已登出，不能因此抹掉上次的额度。
+    let Some(configs) = st.pointer("/cascadeModelConfigData/clientModelConfigs").and_then(Value::as_array) else {
+        return Fetch::Error;
+    };
     // (系列名, 剩余比例, 重置时间, 模型数)
     let mut groups: Vec<(Vec<String>, f64, Option<String>, usize)> = Vec::new();
-    for c in &configs {
+    for c in configs {
         let label = c.get("label").and_then(Value::as_str).unwrap_or("");
         if !is_google_model(label) {
             continue;
         }
         let Some(q) = c.get("quotaInfo") else { continue };
-        let Some(frac) = q.get("remainingFraction").and_then(Value::as_f64).filter(|f| f.is_finite()) else { continue };
+        let Some(frac) = q.get("remainingFraction").and_then(Value::as_f64).filter(|f| (0.0..=1.0).contains(f)) else { continue };
         let reset = q.get("resetTime").and_then(Value::as_str).map(String::from);
         let fam = family(label).to_string();
         match groups.iter_mut().find(|g| (g.1 - frac).abs() < 1e-9 && g.2 == reset) {
@@ -320,6 +348,19 @@ pub fn parse_status(v: &Value) -> Fetch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_status_does_not_signal_logout() {
+        for invalid in [-0.1, 1.2] {
+            let status = serde_json::json!({"cascadeModelConfigData":{"clientModelConfigs":[
+                {"label":"Gemini 3 Pro","quotaInfo":{"remainingFraction":invalid}}
+            ]}});
+            assert!(matches!(parse_status(&status), Fetch::Error));
+        }
+        assert!(matches!(parse_status(&serde_json::json!({"userStatus": {}})), Fetch::Error));
+        let logout = serde_json::json!({"userStatus":{"cascadeModelConfigData":{"clientModelConfigs":[]}}});
+        assert!(matches!(parse_status(&logout), Fetch::Login));
+    }
 
     #[test]
     fn keeps_only_the_main_gemini_group() {
@@ -442,7 +483,7 @@ mod tests {
         }
     }
 
-    /// 额度汇总样例（结构照 12-05 实测，数字虚构）：Gemini 组有本周 + 5 小时，第三方组忽略；只有周额度的档位只出一条
+    /// 额度汇总样例（结构照 12-05 实测，数字虚构）：Gemini 组有本周 + 5 小时，第三方额度不混入主池；只有周额度的档位只出一条
     #[test]
     fn summary_gives_weekly_and_five_hour_for_gemini() {
         let v: Value = serde_json::from_str(
@@ -457,12 +498,53 @@ mod tests {
         )
         .unwrap();
         let l = parse_summary(&v);
-        assert_eq!(l.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["weekly", "five_hour"]);
+        assert_eq!(l.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["weekly", "five_hour", "agy_pool_Claude/GPT_weekly", "agy_pool_Claude/GPT_five_hour"]);
+        assert_eq!(l[2].label, "Claude/GPT 本周");
+        assert_eq!(crate::desktop::remaining(&l, false, 0), Some(20));
+        assert_eq!(crate::desktop::remaining(&l, true, 0), Some(90));
         assert!((l[0].used_percent - 80.0).abs() < 1e-6 && (l[1].used_percent - 10.0).abs() < 1e-6);
         assert!(l[1].resets_at_ms.is_some());
         let weekly_only: Value = serde_json::from_str(r#"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.6}]}]}}"#).unwrap();
         assert_eq!(parse_summary(&weekly_only).len(), 1);
         assert!(parse_summary(&serde_json::json!({"response":{"groups":[]}})).is_empty());
+    }
+
+    #[test]
+    fn separate_quota_groups_cannot_override_the_gemini_window() {
+        let v = serde_json::json!({"groups":[
+            {"displayName":"Claude","buckets":[{"window":"weekly","remainingFraction":0.02}]},
+            {"displayName":"GPT","buckets":[{"window":"5h","remainingFraction":0.0}]},
+            {"displayName":"Other","buckets":[{"window":"5h","remainingFraction":0.04}]},
+            {"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":0.57},{"window":"weekly","remainingFraction":1.2}]}
+        ]});
+        let l = parse_summary(&v);
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0].id, "five_hour");
+        assert_eq!(l[1].label, "Claude 本周");
+        assert_eq!(l[2].label, "GPT 5 小时");
+        let other = l[1..].to_vec();
+        assert!(matches!(with_summary(Fetch::Login, other.clone()), Fetch::Login));
+        assert!(matches!(with_summary(Fetch::Error, other.clone()), Fetch::Error));
+        let Fetch::Ok(combined, _) = with_summary(Fetch::Ok(vec![l[0].clone()], None), other) else { panic!() };
+        assert_eq!(combined, l);
+        for alternate in [false, true] {
+            assert_eq!(crate::desktop::remaining(&l, alternate, 0), Some(57));
+        }
+    }
+
+    #[test]
+    fn same_process_can_finish_registering_after_the_first_probe() {
+        let mut finder = Finder::default();
+        let mut s = Server { pids: vec![11], pid: 11, token: None, ports: vec![1234] };
+        finder.remember(&s);
+        assert!(finder.cached.is_none());
+        s.token = Some("synthetic".into());
+        s.ports.clear();
+        finder.remember(&s);
+        assert!(finder.cached.is_none());
+        s.ports.push(1234);
+        finder.remember(&s);
+        assert_eq!(finder.cached.as_ref().map(|c| c.pid), Some(11));
     }
 
     #[test]

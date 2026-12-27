@@ -1,4 +1,4 @@
-//! 联网只走三个已授权的接口（Anthropic 额度、DeepSeek 余额、Antigravity 本机服务），请求都在 Rust 里发。
+//! 仅按用户授权查询，网络请求都在 Rust 里发。独立订阅接口见 plans.rs。
 //! 令牌和 key 只在内存里传进请求头：不进日志、不进错误信息、不存盘。错误只区分"未授权 / 限流 / 其他"。
 
 use std::io::Read;
@@ -36,6 +36,7 @@ pub fn local_client() -> Option<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(4))
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(true)
         .user_agent(user_agent())
         .build()

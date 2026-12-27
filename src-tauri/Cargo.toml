@@ -1,6 +1,6 @@
 [package]
 name = "usage-cockpit"
-version = "0.1.0"
+version = "0.2.0"
 description = "A local floating usage monitor for AI coding assistants"
 authors = ["FullBar contributors", "Quota Float contributors"]
 license = "MIT"
@@ -33,7 +33,8 @@ base64 = "0.22"
 # 开机启动（M4）；固定版本：更新的版本要求 tauri 2.12+，会连带升级 wry / webview2，已验收的窗口行为可能变
 tauri-plugin-autostart = "=2.5.1"
 # 自动更新（M4，GitHub Releases 的 latest.json）；固定版本，理由同上
-tauri-plugin-updater = "=2.11.0"
+# Windows 更新使用签名的 NSIS exe。macOS 的 app.tar.gz 由插件独立支持。
+tauri-plugin-updater = { version = "=2.11.0", default-features = false, features = ["rustls-tls", "system-proxy"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 window-vibrancy = "0.6"

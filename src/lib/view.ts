@@ -1,4 +1,7 @@
-import { progressPct } from "./format";
+import { fMD, fTime, progressPct } from "./format";
+import { quotaPace } from "./insights";
+import { mapSources, PLATFORMS, SOURCES } from "./platforms";
+import type { Consent } from "../types";
 import type { Balance, CodexSnapshot, DayView, Limit, PlatformId, PlatformSnapshot, QuotaState, RateWindow, Snapshots, SourceId, Tok } from "../types";
 
 export const tokTotal = (t: Tok) => t.inp + t.cw + t.cr + t.out;
@@ -6,11 +9,6 @@ const zero = (): Tok => ({ inp: 0, cw: 0, cr: 0, out: 0, rsn: 0 });
 const addTok = (a: Tok, b: Tok) => {
   a.inp += b.inp; a.cw += b.cw; a.cr += b.cr; a.out += b.out; a.rsn += b.rsn;
   return a;
-};
-
-export const SOURCES: SourceId[] = ["codex", "claude", "agy", "ds"];
-export const PLATFORM_NAME: Record<PlatformId, string> = {
-  overview: "总览", codex: "Codex", claude: "Claude Code", agy: "Antigravity", ds: "DeepSeek",
 };
 
 export interface WindowView {
@@ -26,6 +24,7 @@ export interface WindowView {
 export interface LimitView extends WindowView {
   id: string;
   label: string;
+  pace?: ReturnType<typeof quotaPace>;
 }
 
 /** 电量式分级：≥40% 充足（绿），20%–39% 偏紧（黄），<20% 告急（红）。颜色总配文字，不单靠颜色。 */
@@ -35,7 +34,7 @@ export const QUOTA_LEVEL_LABEL: Record<QuotaLevel, string> = { ok: "充足", low
 
 /** 额度来源状态词（界面上只放这几个字，解释放悬停提示） */
 export const QUOTA_STATE_LABEL: Record<QuotaState, string> = {
-  ok: "", loading: "读取中", login: "未登录", expired: "需重新登录", "not-running": "未运行", "no-key": "未设置", unsupported: "取不到", error: "暂时取不到", off: "未开启",
+  ok: "", loading: "读取中", waiting: "待刷新", login: "未登录", expired: "需重新登录", "not-running": "未运行", "no-key": "未设置", unsupported: "取不到", error: "暂时取不到", off: "未开启",
 };
 /** 状态词按平台微调：DeepSeek 的"过期"其实是 key 无效 */
 /** Claude 的"过期"：令牌过期但登录还在，用一次 Claude Code 就会刷新，所以叫"待刷新"而不是"需重新登录" */
@@ -58,10 +57,12 @@ export const QUOTA_STATE_TIP: Partial<Record<SourceId, Partial<Record<QuotaState
   claude: {
     login: "没有找到 Claude Code 的登录信息\n点“连接”，在浏览器里登录一次",
     off: "没有授权查 Claude 额度\n在设置里打开",
+    waiting: "等待下次查询额度\n稍后再打开面板，手动刷新只核对本机套餐和用量",
     expired: "登录令牌已过期\n用一次 Claude Code 就会刷新",
     error: "暂时连不上 Anthropic 官方接口，稍后自动重试",
   },
   agy: {
+    waiting: "等待本机服务更新额度",
     "not-running": "Antigravity 没有在运行\n打开 Antigravity 后显示额度（只连本机）",
     unsupported: "这一版 Antigravity 暂不支持读取额度\n用量统计不受影响，不用重试",
     login: "Antigravity 没有登录",
@@ -110,11 +111,13 @@ export function fromCodex(s: CodexSnapshot, now = Date.now()): PlatformSnapshot 
 
 export interface PlatformView {
   id: PlatformId;
+  balanceOnly?: boolean;
   /** 用户没授权读这个平台的本机记录（欢迎页 / 设置里关着） */
   off: boolean;
   found: boolean;
   scanning: boolean;
   progress: [number, number] | null;
+  partial: boolean;
   quotaState: QuotaState;
   quotaObservedMs: number | null;
   /** 电池大图：Codex / Claude 是本周；Antigravity 是 Gemini 主模型那一组 */
@@ -150,15 +153,26 @@ export interface PlatformView {
   today: string;
 }
 
+// 本机服务未同步时，所有窗口都保留同一次实测。不根据昨天的截止时间推断今天已补满。
+const hasAgyQuota = (s: PlatformSnapshot) => s.platform === "agy" && s.quotaState !== "off"
+  && s.quotaState !== "login" && !!s.quotaObservedMs && s.limits.length > 0;
+
 function pickLimits(s: PlatformSnapshot, now: number) {
-  const ls = s.limits.map(l => limitView(l, now));
+  const last = s.platform === "agy" && s.quotaState !== "ok";
+  const limits = last && !hasAgyQuota(s) ? [] : s.limits;
+  const ls = limits.map(l => ({
+    ...limitView(last ? { ...l, resetsAtMs: null } : l, now),
+    pace: s.quotaState === "ok" ? quotaPace(l, s.quotaObservedMs, now) : null,
+  }));
   if (!ls.length) return { primary: null, others: [], short: null };
-  // Antigravity 只有 Gemini 那一组（后台已滤掉第三方模型），和其他平台一样：本周是大图，5 小时可切换
+  // 其他模型池只出现在详情，不改变 Gemini 胶囊和菜单栏对应的窗口。
+  const main = ls.filter(l => !l.id.startsWith("agy_pool_"));
+  if (!main.length) return { primary: null, others: [], short: null };
   // 按模型的周限额（id 形如 seven_day_fable）不当大图；没有总的周额度时退回最长的窗口（例如只有 5 小时限制的档位）
-  const primary = ls.find(l => (l.windowMinutes ?? 0) >= 7 * 1440 && !l.id.startsWith("seven_day_"))
-    ?? ls.reduce((a, b) => ((b.windowMinutes ?? 0) > (a.windowMinutes ?? 0) ? b : a));
+  const primary = main.find(l => (l.windowMinutes ?? 0) >= 7 * 1440 && !l.id.startsWith("seven_day_"))
+    ?? main.reduce((a, b) => ((b.windowMinutes ?? 0) > (a.windowMinutes ?? 0) ? b : a));
   const others = ls.filter(l => l !== primary);
-  const short = others.find(l => (l.windowMinutes ?? 1e9) < 1440) ?? null;
+  const short = main.find(l => l !== primary && (l.windowMinutes ?? 1e9) < 1440) ?? null;
   return { primary, others, short };
 }
 
@@ -179,18 +193,26 @@ export function platformView(s: PlatformSnapshot, now: number): PlatformView {
   const last30 = last(30);
   const firstKnown30 = last30.find(d => d.tok);
   const today = days[days.length - 1];
-  const known = (d: DayView) => d.tok != null && (d.cost != null || tokTotal(d.tok) === 0);
-  const costDays = last30.map(d => ({ day: d.day, cost: d.cost, unpriced: d.unpriced, known: known(d) }));
-  const knownCost = last30.filter(d => d.cost != null);
-  const used30 = last30.some(d => d.tok && tokTotal(d.tok) > 0);
-  const costUnknown = used30 && knownCost.every(d => !d.cost);
+  // 合并后其他平台的零成本不应把仅有缺价用量的一天变成免费。
+  const costDays = last30.map(d => {
+    const tokens = d.tok && tokTotal(d.tok);
+    const unpriced = d.unpriced || (d.cost == null ? tokens ?? 0 : 0);
+    const cost = tokens == null ? null : tokens === 0 ? 0
+      : unpriced >= tokens && !d.cost ? null : d.cost;
+    return { day: d.day, cost, unpriced, known: cost != null };
+  });
+  const knownCost = costDays.filter(d => d.known);
+  const costUnknown = costDays.some(d => d.unpriced > 0)
+    && !last30.some(d => d.cost != null && d.tok && (d.cost > 0 || tokTotal(d.tok) > d.unpriced));
   return {
     id: s.platform,
+    balanceOnly: s.balanceOnly,
     off,
     found,
     scanning: s.status === "scanning" || s.status === "starting",
     progress: s.progress,
-    quotaState: s.quotaState,
+    partial: s.status === "partial",
+    quotaState: hasAgyQuota(s) && s.quotaState === "loading" ? "waiting" : s.quotaState,
     quotaObservedMs: s.quotaObservedMs,
     ...pickLimits(s, now),
     plan: s.plan,
@@ -206,9 +228,9 @@ export function platformView(s: PlatformSnapshot, now: number): PlatformView {
     d30Since: firstKnown30 && firstKnown30 !== last30[0] ? firstKnown30.day : last30[0]?.day ?? null,
     all: s.cumulative?.tok ?? null,
     allSinceMs: s.cumulative?.sinceMs ?? null,
-    cost1: today?.cost ?? null,
+    cost1: costDays[costDays.length - 1]?.cost ?? null,
     cost30: !costUnknown && knownCost.length ? knownCost.reduce((a, d) => a + (d.cost ?? 0), 0) : null,
-    unpricedDays30: last30.filter(d => d.unpriced > 0 || (d.tok && d.cost == null && tokTotal(d.tok) > 0)).length,
+    unpricedDays30: costDays.filter(d => d.unpriced > 0).length,
     costUnknown,
     costDays,
     days,
@@ -237,7 +259,7 @@ export function mergeSnapshots(snaps: Snapshots): PlatformSnapshot | null {
   const cums = list.map(s => s.cumulative).filter((c): c is NonNullable<typeof c> => !!c);
   const starts = list.map(s => s.coverageStart).filter((x): x is string => !!x).sort();
   return {
-    platform: "codex", status: list.some(s => s.status === "scanning") ? "scanning" : "ready", homeLabel: "", progress: null,
+    platform: list[0].platform, status: list.some(s => s.status === "scanning") ? "scanning" : list.some(s => s.status === "partial") ? "partial" : "ready", homeLabel: "", progress: null,
     scannedAtMs: Math.max(...list.map(s => s.scannedAtMs ?? 0)) || null, failedFiles: list.reduce((a, s) => a + s.failedFiles, 0),
     quotaState: "ok", quotaObservedMs: null, limits: [], plan: null, credits: null, unlimitedCredits: false, balance: null,
     latestModel: null, coverageStart: starts[0] ?? null, today, days,
@@ -264,15 +286,32 @@ export function balanceLevel(b: Balance | null): { level: QuotaLevel; word: stri
   return null;
 }
 
-/** 已连接：找到了本机记录（DeepSeek 设了 key 也算）。没授权、没找到的平台在标签栏、胶囊滚轮、总览、任务筛选里都不显示。
- *  还没拿到快照（null）先当已连接，免得刚启动时标签栏空着 */
-export const isConnected = (v: PlatformView | null) =>
-  !v || (!v.off && (v.found || (v.id === "ds" && (v.keySaved || !!v.balance))));
+/** 先筛选，再算总览、提示和各页。原始快照保留，恢复显示不用等下一轮读取。 */
+export function visibleSnapshots(raw: Snapshots, hidden: SourceId[], consent?: Consent | null): Snapshots {
+  return mapSources(id => {
+    const s = raw[id];
+    if (!s || hidden.includes(id) || consent === null) return null;
+    if (id === "ds" && (consent ? !consent.ds && consent.dsBalance : s.status === "off" && s.quotaState !== "off")) {
+      return { ...s, status: "missing", balanceOnly: true, latestModel: null, coverageStart: null, days: [], cumulative: null, progress: null };
+    }
+    if (consent && !consent[id]) return null;
+    if (s.status === "off") return null;
+    if (s.status === "missing" && !(id === "ds" && (s.keySaved || s.balance))
+      && !(hasAgyQuota(s) && (!consent || consent.agyQuota))) return null;
+    const quota = PLATFORMS[id].quota;
+    if (consent && quota && !consent[quota]) {
+      return { ...s, limits: [], plan: null, balance: null, keySource: null, keySaved: false, quotaState: "off", quotaObservedMs: null };
+    }
+    return s;
+  });
+}
 
-/** 已连接的平台（按标签栏顺序）；一个都没有时（刚装好）全部显示，不留空页 */
+/** 还没有快照和没有可见平台都不能回退到全部平台。 */
+export const isConnected = (v: PlatformView | null) =>
+  !!v && !v.off && (v.found || (v.id === "agy" && !!v.primary) || (v.id === "ds" && (v.balanceOnly || v.keySaved || !!v.balance)));
+
 export function connectedSources(views: Record<SourceId, PlatformView | null>): SourceId[] {
-  const on = SOURCES.filter(id => isConnected(views[id]));
-  return on.length ? on : SOURCES;
+  return SOURCES.filter(id => isConnected(views[id]));
 }
 
 /** 一眼看的额度（胶囊和总览卡片共用，两处显示同一个数）：本周和 5 小时里剩得少的那个，一样少时用本周。
@@ -288,3 +327,12 @@ export const limitTag = (l: LimitView) =>
 
 /** 平台额度是不是"旧的"：记录过旧（待刷新）或这次没取到（暂时取不到）时照旧显示上次的数，但要标出来 */
 export const quotaStale = (v: PlatformView) => !!v.primary && v.quotaState !== "ok" && v.quotaState !== "loading";
+
+/** 胶囊、总览和详情共用上次成功时间，和本轮扫描时间分开。 */
+export function agyLastReading(v: PlatformView) {
+  if (v.id !== "agy" || !quotaStale(v) || !v.quotaObservedMs) return null;
+  const date = new Date(v.quotaObservedMs);
+  const time = `上次读取 ${date.getFullYear()}/${fMD(date)} ${fTime(date)}`;
+  const reason = QUOTA_STATE_TIP.agy?.[v.quotaState]?.split("\n")[0];
+  return { label: "未同步", time, tip: [time, reason].filter(Boolean).join("\n") };
+}

@@ -148,6 +148,8 @@ pub struct ClaudeSource {
     th: Throttle,
     label: String,
     quota_state: QuotaState,
+    /// 只显示本次运行中确认过的套餐，手动读取的结果不写进账本。
+    live_plan: Option<String>,
     /// 上次取额度是连不上（可以早点重试），见 QUOTA_RETRY_MS
     quota_retry_soon: bool,
     /// 上次尝试续期的时间（只在内存里）
@@ -164,17 +166,13 @@ impl ClaudeSource {
         let l = DayLedger::load(&ledger_path);
         let label = if std::env::var_os("CLAUDE_CONFIG_DIR").is_some() { "$CLAUDE_CONFIG_DIR".into() } else { "~/.claude".into() };
         // Mac 的登录在钥匙串里，只看登录文件会一启动就显示"未登录"
-        let quota_state = if quota::has_login() {
-            if l.quota.as_ref().is_some_and(|q| !q.limits.is_empty()) { "ok" } else { "loading" }
-        } else {
-            "login"
-        };
-        Self { roots: roots(), l, path: ledger_path, th: Throttle::new(20.0), label, quota_state, quota_retry_soon: false, last_renew_ms: 0, renew_on, bf: None, step_bytes: BACKFILL_STEP_BYTES }
+        let quota_state = "loading";
+        Self { roots: roots(), l, path: ledger_path, th: Throttle::new(20.0), label, quota_state, live_plan: None, quota_retry_soon: false, last_renew_ms: 0, renew_on, bf: None, step_bytes: BACKFILL_STEP_BYTES }
     }
 
     #[cfg(test)]
     fn with_roots(roots: Vec<PathBuf>) -> Self {
-        Self { roots, l: DayLedger::new(), path: PathBuf::new(), th: Throttle::unlimited(), label: "~/.claude".into(), quota_state: "loading", quota_retry_soon: false, last_renew_ms: 0, renew_on: Arc::new(AtomicBool::new(false)), bf: None, step_bytes: BACKFILL_STEP_BYTES }
+        Self { roots, l: DayLedger::new(), path: PathBuf::new(), th: Throttle::unlimited(), label: "~/.claude".into(), quota_state: "loading", live_plan: None, quota_retry_soon: false, last_renew_ms: 0, renew_on: Arc::new(AtomicBool::new(false)), bf: None, step_bytes: BACKFILL_STEP_BYTES }
     }
 
     pub fn build(&self, status: &str, scanned_at: Option<i64>, failed: usize, now: i64) -> PlatformSnapshot {
@@ -211,7 +209,7 @@ impl ClaudeSource {
             quota_state: self.quota_state,
             quota_observed_ms: q.map(|q| q.observed_ms).filter(|&t| t > 0),
             limits: q.map(|q| q.limits.clone()).unwrap_or_default(),
-            plan: q.and_then(|q| q.plan.clone()),
+            plan: self.live_plan.clone(),
             credits: None,
             unlimited_credits: false,
             balance: None,
@@ -265,9 +263,59 @@ impl ClaudeSource {
     }
 }
 
+impl ClaudeSource {
+    fn set_local_plan(&mut self, plan: Option<String>) -> bool {
+        self.live_plan = plan;
+        if self.live_plan.is_some() && matches!(self.quota_state, "login" | "loading") {
+            self.quota_state = "waiting";
+        }
+        let Some(q) = self.l.quota.as_mut() else { return false };
+        // 旧额度不能挂在新套餐下。保留请求时间，防止换套餐绕过接口限频。
+        if q.plan != self.live_plan && (q.plan.is_some() || !q.limits.is_empty()) {
+            q.plan = None;
+            q.limits.clear();
+            q.observed_ms = 0;
+            self.quota_state = "waiting";
+            return true;
+        }
+        false
+    }
+
+    fn apply_quota(&mut self, now: i64, (result, plan): (quota::Fetch, Option<String>)) {
+        self.set_local_plan(plan);
+        let q = self.l.quota.get_or_insert_with(QuotaCache::default);
+        if !matches!(result, quota::Fetch::Login) {
+            q.last_attempt_ms = now;
+        }
+        self.quota_retry_soon = matches!(result, quota::Fetch::Error);
+        match result {
+            quota::Fetch::Ok(limits) => {
+                q.limits = limits;
+                q.plan = self.live_plan.clone();
+                q.observed_ms = now;
+                self.quota_state = "ok";
+            }
+            quota::Fetch::Login => {
+                q.limits.clear();
+                q.observed_ms = 0;
+                self.quota_state = "login";
+            }
+            quota::Fetch::Expired => self.quota_state = "expired",
+            quota::Fetch::Error | quota::Fetch::RateLimited => self.quota_state = "error",
+        }
+    }
+}
+
 impl Source for ClaudeSource {
     fn id(&self) -> &'static str {
         "claude"
+    }
+
+    fn quota_enabled_at_start(&mut self) {
+        self.quota_state = if !quota::has_login() { "login" }
+            else if self.l.quota.as_ref().is_some_and(|q| !q.limits.is_empty()) { "ok" }
+            else if self.l.quota.as_ref().is_some_and(|q| q.last_attempt_ms > 0) { "waiting" }
+            else { "loading" };
     }
 
     fn scan(&mut self, now: i64, _emit: &mut dyn FnMut(PlatformSnapshot)) -> ScanOutcome {
@@ -318,16 +366,17 @@ impl Source for ClaudeSource {
         task_rows("claude", &self.l.tasks)
     }
 
+    fn refresh_plan(&mut self) -> bool {
+        self.set_local_plan(quota::local_plan())
+    }
+
     fn poll_quota(&mut self, now: i64, force: bool) -> bool {
         let q = self.l.quota.get_or_insert_with(QuotaCache::default);
-        // 限频只针对联网请求。还没登录时每次打开面板都再看一眼（只查本机，找到登录才联网），刚登录完一打开就有额度；
-        // 启动后还没取到过（读取中）也马上取一次
-        let waiting = matches!(self.quota_state, "login" | "loading");
+        // 清除旧套餐的额度后，即使重启又回到 loading，也要遵守上一次联网的限频。
         let min_gap = if self.quota_retry_soon { QUOTA_RETRY_MS } else { QUOTA_MIN_INTERVAL_MS };
-        if !force && !waiting && now - q.last_attempt_ms < min_gap {
+        if !force && q.last_attempt_ms > 0 && now.saturating_sub(q.last_attempt_ms) < min_gap {
             return false;
         }
-        q.last_attempt_ms = now;
         // 令牌快过期就先让 Claude Code 自己续期；请求时才发现过期 / 401，再试一次（都受 30 分钟限频）
         let mut may_renew = self.renew_on.load(Ordering::SeqCst) && now - self.last_renew_ms >= RENEW_MIN_INTERVAL_MS;
         if may_renew && quota::expires_soon(now) {
@@ -336,28 +385,13 @@ impl Source for ClaudeSource {
             quota::renew(now);
         }
         let mut r = quota::fetch(now);
-        if may_renew && matches!(r, quota::Fetch::Expired(_)) {
+        if may_renew && matches!(r.0, quota::Fetch::Expired) {
             self.last_renew_ms = now;
             if quota::renew(now) {
                 r = quota::fetch(now);
             }
         }
-        let q = self.l.quota.get_or_insert_with(QuotaCache::default);
-        self.quota_retry_soon = matches!(r, quota::Fetch::Error);
-        match r {
-            quota::Fetch::Ok(limits, plan) => {
-                q.limits = limits;
-                q.plan = plan.or(q.plan.take());
-                q.observed_ms = now;
-                self.quota_state = "ok";
-            }
-            quota::Fetch::Login => self.quota_state = "login",
-            quota::Fetch::Expired(plan) => {
-                q.plan = plan.or(q.plan.take());
-                self.quota_state = "expired";
-            }
-            quota::Fetch::Error | quota::Fetch::RateLimited => self.quota_state = "error",
-        }
+        self.apply_quota(now, r);
         true
     }
 }
@@ -367,6 +401,43 @@ mod tests {
     use super::*;
     use chrono::{SecondsFormat, TimeZone, Utc};
     use std::io::Write;
+
+    #[test]
+    fn changed_plan_invalidates_old_limits_even_if_network_is_unavailable() {
+        for outcome in [quota::Fetch::Error, quota::Fetch::RateLimited, quota::Fetch::Expired] {
+            let mut s = ClaudeSource::with_roots(Vec::new());
+            let limits = quota::parse_usage(&serde_json::json!({"seven_day":{"utilization":12}}));
+            assert_eq!(limits.len(), 1);
+            s.apply_quota(100, (quota::Fetch::Ok(limits), Some("max 5x".into())));
+            s.l.quota.as_mut().unwrap().last_attempt_ms = 100;
+            s.apply_quota(110, (outcome, Some("pro".into())));
+            let snap = s.build("ready", None, 0, 120);
+            assert_eq!(snap.plan.as_deref(), Some("pro"));
+            assert!(snap.limits.is_empty() && snap.quota_observed_ms.is_none());
+            assert_eq!(s.l.quota.as_ref().unwrap().last_attempt_ms, 110);
+            s.apply_quota(120, (quota::Fetch::Login, None));
+            assert!(s.build("ready", None, 0, 120).plan.is_none());
+        }
+    }
+
+    #[test]
+    fn cached_plan_is_not_live_and_manual_check_never_persists_new_label() {
+        let mut s = ClaudeSource::with_roots(Vec::new());
+        s.quota_state = "login";
+        s.set_local_plan(Some("pro".into()));
+        assert_eq!(s.quota_state, "waiting");
+        s.live_plan = None;
+        s.l.quota = Some(QuotaCache { plan: Some("max 5x".into()), last_attempt_ms: 100, ..Default::default() });
+        assert!(s.build("ready", None, 0, 120).plan.is_none());
+        s.quota_state = "ok";
+        assert!(s.set_local_plan(Some("pro".into())));
+        assert_eq!(s.quota_state, "waiting");
+        assert_eq!(s.build("ready", None, 0, 120).plan.as_deref(), Some("pro"));
+        assert_eq!(s.l.quota.as_ref().unwrap().plan, None);
+        assert_eq!(s.l.quota.as_ref().unwrap().last_attempt_ms, 100);
+        s.apply_quota(120, (quota::Fetch::Ok(Vec::new()), None));
+        assert!(s.build("ready", None, 0, 120).plan.is_none());
+    }
 
     fn iso(ms: i64) -> String {
         Utc.timestamp_millis_opt(ms).unwrap().to_rfc3339_opts(SecondsFormat::Millis, true)

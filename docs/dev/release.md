@@ -30,8 +30,9 @@ App 里的"检查更新"只认 **GitHub Releases 里已发布的版本**。只�
    - `FullBar_<版本>_x64-setup.exe`（Windows 安装程序）
    - `FullBar_<版本>_universal.dmg`（macOS）
    - `latest.json` 和各平台的更新包、签名文件（`.sig`）
-6. **检查草稿**：三类文件都在；`latest.json` 里的版本号对；把安装包下载下来装一遍。
-7. **点"Publish release"**。发布之后老版本才能查到更新。不要勾"pre-release"：`releases/latest` 不包含预发布版本。
+6. 工作流还会在临时 Windows 环境静默安装并核对版本，在 Mac 挂载 DMG、复制应用、核对版本和双架构并检查应用签名。确认两端任务都成功。手动核对两份更新签名、清单、目标地址及安装文件的摘要。
+7. **检查草稿**：三类文件都在；`latest.json` 里的版本号对；把安装包下载下来装一遍。
+8. **点"Publish release"**。发布之后老版本才能查到更新。不要勾"pre-release"：`releases/latest` 不包含预发布版本。
 
 ## 注意
 

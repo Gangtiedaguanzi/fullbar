@@ -5,7 +5,9 @@
 // 所以规则是：
 //   · 两页都有、位置相同的块：原地不动，内容直接换（数字、颜色瞬间变成新的）。
 //   · 两页都有、位置变了的块：内容直接换，整块从旧位置滑到新位置（FLIP：先量后动，只动 transform）。
-//   · 标了 data-swap="blend"、而且两页里几何完全相同的纯图形块（活动日历）：新的在旧的上面淡入，只是颜色渐变，不会叠影。
+//   · 标了 data-swap="blend"、两页是同一套格子的纯图形块（活动日历）：旧图当场藏起来，新图的每一格从旧图同一格的颜色
+//     渐变到自己的颜色，柱子从旧高度长到新高度（12-07 改：以前是新图整块在旧图上淡入，旧图从新图的透明格子里透出来，
+//     播完卸掉旧页时又一下子消失，看着像卡了一下）。
 //   · 只有旧页有、新页那块地方是空的：淡出。只有新页有、旧页那块地方是空的：淡入。
 //   · 只有一页有、但另一页在同一块地方有别的内容：直接换（不叠）。
 //
@@ -29,6 +31,9 @@ export const MORPH = {
   /** 淡出（旧块那块地方空出来了） */
   fadeOut: 110,
   ease: "cubic-bezier(.32, .72, 0, 1)",
+  /** blend 块里每一格换颜色：两头缓、中间快，少在两种颜色的中间色上停留 */
+  tint: 260,
+  tintEase: "cubic-bezier(.45, 0, .25, 1)",
 };
 
 /** 引擎自己起的动画（打断时只定格这些，不碰页面里别的过渡） */
@@ -69,20 +74,33 @@ export function blocksOf(page: HTMLElement): Block[] {
   return out;
 }
 
-/** 块里图形的几何（每个看得见的子元素相对块的位置和大小）：两页一样才允许 blend */
-export function geomSig(el: HTMLElement) {
-  const o = box(el);
-  const parts: string[] = [`${Math.round(o.width)}x${Math.round(o.height)}`];
-  const all = el.querySelectorAll<HTMLElement>("*");
-  // 块里藏着的部分（aria-hidden，例如每天视图下的周柱）不算；旧页整页带 aria-hidden，只看块以内的祖先
-  const hidden = (e: Element) => { for (let x: Element | null = e; x && x !== el; x = x.parentElement) if (x.getAttribute("aria-hidden") === "true") return true; return false; };
-  for (let i = 0; i < all.length && i < 800; i++) {
-    const e = all[i];
-    if (hidden(e)) continue;
-    const r = box(e);
-    parts.push(`${Math.round((r.left - o.left) * 2)},${Math.round((r.top - o.top) * 2)},${Math.round(r.width * 2)},${Math.round(r.height * 2)}`);
+/** blend 块里配好对的一格：旧图里的 from、新图里的 to；h：柱子的 [旧高度, 新高度]（高度没变是 null） */
+interface Cell { from: HTMLElement; to: HTMLElement; h: [number, number] | null }
+
+/**
+ * 两页的 blend 块逐个元素配对：元素个数、顺序、标签都一样，看得见的每个元素相对块的左边、宽度、底边都一样，
+ * 只有高度可以不同（柱子从底部长出来）。块里藏着的部分（aria-hidden，例如每天视图下的周柱）两页要一致、不配。
+ * 配不上（几何不一样）返回 null：退回直接换，不叠影。
+ */
+export function pairCells(from: HTMLElement, to: HTMLElement): Cell[] | null {
+  const a = from.querySelectorAll<HTMLElement>("*"), b = to.querySelectorAll<HTMLElement>("*");
+  if (a.length !== b.length || a.length > 1500) return null;
+  const ra = box(from), rb = box(to);
+  if (Math.abs(ra.width - rb.width) > TOL || Math.abs(ra.height - rb.height) > TOL) return null;
+  // 旧页整页带 aria-hidden，只看块以内的祖先
+  const hidden = (e: Element, root: Element) => { for (let x: Element | null = e; x && x !== root; x = x.parentElement) if (x.getAttribute("aria-hidden") === "true") return true; return false; };
+  const out: Cell[] = [];
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    if (x.tagName !== y.tagName) return null;
+    const hx = hidden(x, from);
+    if (hx !== hidden(y, to)) return null;
+    if (hx) continue;
+    const p = box(x), q = box(y);
+    if (Math.abs(p.left - ra.left - (q.left - rb.left)) > TOL || Math.abs(p.bottom - ra.top - (q.bottom - rb.top)) > TOL || Math.abs(p.width - q.width) > TOL) return null;
+    out.push({ from: x, to: y, h: Math.abs(p.height - q.height) > TOL ? [p.height, q.height] : null });
   }
-  return parts.join(";");
+  return out;
 }
 
 const near = (a: DOMRect, b: DOMRect) => Math.abs(a.left - b.left) <= TOL && Math.abs(a.top - b.top) <= TOL;
@@ -118,15 +136,14 @@ export function morph(to: HTMLElement, olds: HTMLElement[], opt: MorphOptions = 
   const slow = opt.slow && opt.slow > 0 ? opt.slow : 1;
   const animate = !opt.reduced && typeof to.animate === "function";
   const from = olds[olds.length - 1];
-  // 旧页里眼下还看得见的块（更早的页里只剩正在淡出、或垫在 blend 下面的块）
+  // 旧页里眼下还看得见的块（更早的页里只剩正在淡出的块）
   const oldBlocks = olds.flatMap(p => blocksOf(p)).filter(b => b.op > 0.01);
   const fresh = blocksOf(to);
   for (const p of olds) p.style.visibility = "hidden";
-  const keep = new Set<Block>();
   const used = new Set<Block>();
   const anims: Animation[] = [];
-  const run = (el: HTMLElement, frames: Keyframe[], ms: number, fill: FillMode) => {
-    const a = el.animate(frames, { duration: ms * slow, easing: MORPH.ease, fill });
+  const run = (el: HTMLElement, frames: Keyframe[], ms: number, fill: FillMode, easing = MORPH.ease) => {
+    const a = el.animate(frames, { duration: ms * slow, easing, fill });
     live.add(a);
     const drop = () => live.delete(a);
     a.finished.then(drop, drop);
@@ -138,11 +155,16 @@ export function morph(to: HTMLElement, olds: HTMLElement[], opt: MorphOptions = 
       const m = oldBlocks.find(o => o.page === from && o.name === n.name && !used.has(o) && (!!n.el.dataset.block || near(o.r, n.r)));
       if (m) {
         used.add(m);
-        if (n.el.dataset.swap === "blend" && m.el.dataset.swap === "blend" && geomSig(n.el) === geomSig(m.el)) {
-          // 纯图形、几何完全一样：新图在旧图上淡入（颜色渐变）。旧图连同垫在它下面的同一张图（连点时）都留着
-          for (const o of oldBlocks) if (o.name === n.name && geomSig(o.el) === geomSig(n.el)) keep.add(o);
-          run(n.el, [{ opacity: 0 }, { opacity: 1 }], MORPH.fadeIn, "backwards");
-          continue;
+        // 同一套格子的纯图形（活动日历）：旧图藏起来，新图每一格从旧图同一格眼下的样子（颜色、透明度、柱高）走到自己的样子。
+        // 连点时旧图的动画已经定格成内联样式，读到的就是眼前的颜色，接着走不跳
+        const cells = n.el.dataset.swap === "blend" && m.el.dataset.swap === "blend" ? pairCells(m.el, n.el) : null;
+        for (const c of cells ?? []) {
+          const was = getComputedStyle(c.from), now = getComputedStyle(c.to);
+          const tint: Keyframe[] = [{}, {}];
+          for (const k of ["backgroundColor", "color", "opacity"] as const) if (was[k] !== now[k]) { tint[0][k] = was[k]; tint[1][k] = now[k]; }
+          if (Object.keys(tint[0]).length) run(c.to, tint, MORPH.tint, "backwards", MORPH.tintEase);
+          // 柱子改高度（不用 scaleY：会把圆角一起拉长）；柱子是绝对定位的，只重排它自己
+          if (c.h) run(c.to, [{ height: `${c.h[0]}px` }, { height: `${c.h[1]}px` }], MORPH.move, "backwards");
         }
         const dx = m.r.left - n.r.left, dy = m.r.top - n.r.top;
         if (Math.abs(dx) > TOL || Math.abs(dy) > TOL) run(n.el, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], MORPH.move, "backwards");
@@ -156,7 +178,6 @@ export function morph(to: HTMLElement, olds: HTMLElement[], opt: MorphOptions = 
     }
     // 旧块：没被新块对上、新页那块地方又是空的，才淡出（从眼下的透明度往下走）；其余直接藏起来
     for (const o of oldBlocks) {
-      if (keep.has(o)) { o.el.style.visibility = "visible"; continue; }
       if (used.has(o) || fresh.some(n => overlaps(o.r, n.r))) { o.el.style.visibility = "hidden"; continue; }
       o.el.style.visibility = "visible";
       run(o.el, [{ opacity: o.op }, { opacity: 0 }], MORPH.fadeOut * Math.max(0.3, o.op), "forwards");
@@ -171,17 +192,31 @@ export function morph(to: HTMLElement, olds: HTMLElement[], opt: MorphOptions = 
  * before：挪之前量的各项左边位置（key → left）。
  */
 export function flipRow(items: HTMLElement[], before: Map<string, number>, key: (el: HTMLElement) => string, opt: MorphOptions = {}) {
-  if (opt.reduced || !items[0] || typeof items[0].animate !== "function") return;
+  if (!items[0] || typeof items[0].animate !== "function") return;
   const slow = opt.slow && opt.slow > 0 ? opt.slow : 1;
+  // 连点时 before 已记录屏幕上的实际位置。先统一撤掉旧位移和文字裁切，再量最终布局。
   for (const el of items) {
+    el.getAnimations({ subtree: true }).forEach(a => { if (live.has(a)) { a.cancel(); live.delete(a); } });
+  }
+  if (opt.reduced) return;
+  const shifts = items.map(el => {
     const was = before.get(key(el));
-    if (was == null) continue;
-    el.getAnimations().forEach(a => { if (live.has(a)) { a.cancel(); live.delete(a); } });
-    const dx = was - box(el).left;
-    if (Math.abs(dx) < 0.5) continue;
-    const a = el.animate([{ transform: `translateX(${dx}px)` }, { transform: "none" }], { duration: MORPH.move * slow, easing: MORPH.ease, fill: "backwards" });
+    return was == null ? 0 : was - box(el).left;
+  });
+  const play = (el: Element, frames: Keyframe[]) => {
+    const a = el.animate(frames, { duration: MORPH.move * slow, easing: MORPH.ease, fill: "backwards" });
     live.add(a);
     const drop = () => live.delete(a);
     a.finished.then(drop, drop);
-  }
+  };
+  items.forEach((el, i) => {
+    const dx = shifts[i];
+    if (Math.abs(dx) >= 0.5) play(el, [{ transform: `translateX(${dx}px)` }, { transform: "none" }]);
+    // 新名字已按最终宽度排版，右侧图标还在路上。两者相对位移就是暂时不能露出的宽度。
+    const covered = dx - (shifts[i + 1] ?? 0);
+    const label = el.querySelector(".tab-name");
+    if (label && covered > 0.5) {
+      play(label, [{ clipPath: `inset(0 ${covered}px 0 0)` }, { clipPath: "inset(0 0 0 0)" }]);
+    }
+  });
 }

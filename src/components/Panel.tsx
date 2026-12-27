@@ -1,16 +1,18 @@
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flipRow, morph, type MorphOptions } from "../lib/morph";
 import { demoParams } from "../lib/params";
-import { connectedSources, PLATFORM_NAME, readPct, type PlatformView } from "../lib/view";
+import { connectedSources, readPct, type PlatformView } from "../lib/view";
+import { DEFAULT_SOURCE, PLATFORMS, PLATFORM_NAME, SOURCES } from "../lib/platforms";
 import { fProgress, fTime } from "../lib/format";
-import { getTasks, hidePanel, refresh, setPinned } from "../lib/bridge";
+import { getTasks, hidePanel, refresh, setDesktop, DEFAULT_DESKTOP, closeIdlePanel } from "../lib/bridge";
 import { reducedMotion, useBackdrop } from "../lib/hooks";
-import type { PlatformId, Snapshots, SourceId, TasksData } from "../types";
+import { idleDelay, useIdlePanel } from "../lib/idle";
+import type { Desktop, PlatformId, Setup, Snapshots, SourceId, TasksData } from "../types";
 import { OverviewPage } from "./OverviewPage";
 import { PlatformPage } from "./PlatformPage";
 import { TasksPage, type TaskFilter } from "./TasksPage";
 import { CloseIcon, GearIcon, PinIcon, RefreshIcon } from "./Icons";
-import { OffPage, SettingsPage } from "./Setup";
+import { SettingsPage } from "./Setup";
 import { PlatformIcon } from "./PlatformIcon";
 import { EmptyIcon } from "./PlatformPage";
 import { useIndicator } from "./Motion";
@@ -18,25 +20,28 @@ import { panelRect, wallLight } from "../lib/wall";
 
 /** 总览和任务是跨平台的两页（只有图标）；其余是平台页。设置页不在标签栏里，由右上角齿轮打开 */
 export type TabId = PlatformId | "tasks" | "settings";
-const TABS: (PlatformId | "tasks")[] = ["overview", "tasks", "codex", "claude", "agy", "ds"];
+export const TABS: (PlatformId | "tasks")[] = ["overview", "tasks", ...SOURCES];
 const TAB_NAME = (id: TabId) => (id === "tasks" ? "任务" : id === "settings" ? "设置" : PLATFORM_NAME[id]);
 const isCross = (id: TabId): id is "overview" | "tasks" | "settings" => id === "overview" || id === "tasks" || id === "settings";
-/** 标签栏放不下时用的短名（全名放悬停提示） */
-const TAB_SHORT: Partial<Record<TabId, string>> = { claude: "Claude" };
 /** 标签栏收紧的级别：0 全名；1 短名；2 只有当前页显示名字，其余只剩图标 */
 type Fit = 0 | 1 | 2;
 const tabLabel = (id: TabId, fit: Fit, selected: boolean) =>
-  isCross(id) || (fit === 2 && !selected) ? null : fit >= 1 ? TAB_SHORT[id] ?? TAB_NAME(id) : TAB_NAME(id);
+  isCross(id) || (fit === 2 && !selected) ? null : fit >= 1 ? PLATFORMS[id].shortName ?? TAB_NAME(id) : TAB_NAME(id);
 
 export type Views = Record<SourceId, PlatformView | null>;
 
 interface Props {
+  hidden: SourceId[];
+  saveFailed?: boolean;
+  setup: Setup;
   views: Views;
   overview: PlatformView | null;
   snaps: Snapshots | null;
-  pinned: boolean;
+  desktop?: Desktop;
+  open?: boolean;
+  generation?: number;
+  idleRevision?: number;
   onClose?: () => void;
-  onPin?: (p: boolean) => void;
   initialTab?: TabId;
   /** 切到某个平台页（总览除外）：胶囊跟着显示这个平台 */
   onPlatform?: (id: SourceId) => void;
@@ -51,8 +56,24 @@ const MAX_LEAVING = 2;
 /** 过渡参数：系统"减少动态效果"；预览里 slow=5 慢放 */
 const morphOptions = (): MorphOptions => ({ reduced: reducedMotion(), slow: Number(demoParams().get("slow")) || 1 });
 
-export function Panel({ views, overview, snaps, pinned, onClose, onPin, initialTab = "codex", onPlatform, welcome }: Props) {
+export function Panel({ views, overview, snaps, hidden, setup, saveFailed, desktop = DEFAULT_DESKTOP, open = false, generation = 0, idleRevision = 0, onClose, initialTab = DEFAULT_SOURCE, onPlatform, welcome }: Props) {
+  const pinned = desktop.panelPinned;
+  const delay = idleDelay(desktop, open, !!welcome, setup.connect, setup.update.state);
+  useIdlePanel(delay, generation, onClose ?? (() => void closeIdlePanel(generation, idleRevision)), idleRevision);
+  const sources = connectedSources(views);
+  const taskSources = sources.filter(id => !views[id]?.balanceOnly);
+  const srcKey = sources.join();
+  const taskKey = taskSources.join();
+  const safeTab = (id: TabId): TabId => {
+    if (id === "settings") return id;
+    if (!sources.length) return "overview";
+    if (id === "overview") return sources.length === 1 ? sources[0] : id;
+    if (id === "tasks") return taskSources.length ? id : sources[0];
+    return sources.includes(id) ? id : sources[0];
+  };
   const [tab, setTab] = useState<TabId>(initialTab);
+  // 快切只调整总览的主卡。进详情时才由 go 联动胶囊，不写桌面偏好。
+  const [overviewFocus, setOverviewFocus] = useState<SourceId | null>(null);
   // 仿 Mica：壁纸模糊图解码好了再淡入，之前是纯色半透明底
   const bd = useBackdrop();
   const [bdReady, setBdReady] = useState<string | null>(null);
@@ -89,17 +110,27 @@ export function Panel({ views, overview, snaps, pinned, onClose, onPin, initialT
   // 任务数据：先取一次，之后跟着快照更新再取（后台每轮扫描后推快照）；不在任务页时最多每 20 秒取一次，
   // 限流期间来的更新留到期满再取（不丢最后一次）；启动时后台还没就绪会取失败，3 秒后重试
   const tasksAt = useRef(0);
-  const tasksTimer = useRef<number | undefined>(undefined);
+  const fetchedFor = useRef<string | null>(null);
   useEffect(() => {
+    if (!taskKey || welcome) {
+      setTasks(null);
+      fetchedFor.current = null;
+      return;
+    }
+    let alive = true;
+    let timer: number;
     const run = () => {
-      tasksAt.current = Date.now();
-      getTasks().then(setTasks).catch(() => { tasksTimer.current = window.setTimeout(run, 3000); });
+      getTasks().then(data => {
+        if (!alive) return;
+        fetchedFor.current = taskKey;
+        tasksAt.current = Date.now();
+        setTasks(data);
+      }).catch(() => { if (alive) timer = window.setTimeout(run, 3000); });
     };
-    const wait = tab === "tasks" ? 0 : Math.max(0, 20_000 - (Date.now() - tasksAt.current));
-    window.clearTimeout(tasksTimer.current);
-    tasksTimer.current = window.setTimeout(run, wait);
-    return () => window.clearTimeout(tasksTimer.current);
-  }, [snaps, tab === "tasks"]); // eslint-disable-line react-hooks/exhaustive-deps
+    const wait = tab === "tasks" || fetchedFor.current !== taskKey ? 0 : Math.max(0, 20_000 - (Date.now() - tasksAt.current));
+    timer = window.setTimeout(run, wait);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [snaps, tab === "tasks", taskKey, !!welcome]); // eslint-disable-line react-hooks/exhaustive-deps
   const [pages, setPages] = useState<PageItem[]>(() => [{ id: 0, tab: initialTab }]);
   const seq = useRef(0);
   const body = useRef<HTMLDivElement>(null);
@@ -110,7 +141,7 @@ export function Panel({ views, overview, snaps, pinned, onClose, onPin, initialT
   useIndicator(nav, tab, fit);
   const close = onClose ?? (() => void hidePanel());
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose ? onClose() : void hidePanel(true); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
@@ -133,7 +164,7 @@ export function Panel({ views, overview, snaps, pinned, onClose, onPin, initialT
   /** 换页前标签栏各项的位置（标签栏收紧时换页会让别的标签左右挪，挪的那一下滑过去） */
   const tabsBefore = useRef<Map<string, number> | null>(null);
   /** 打开设置前在看的页（再点齿轮回到这里） */
-  const beforeSettings = useRef<TabId>(initialTab);
+  const beforeSettings = useRef<TabId>(initialTab === "settings" ? "overview" : initialTab);
   const go = (id: TabId) => {
     if (id === tab) return;
     if (id === "settings") beforeSettings.current = tab;
@@ -147,26 +178,20 @@ export function Panel({ views, overview, snaps, pinned, onClose, onPin, initialT
   const openTasks = (id: SourceId) => { setTaskFilter(id); go("tasks"); };
   const taskCount = (id: SourceId) => (tasks ? tasks.tasks.filter(t => t.platform === id).length : null);
   /** 还在首次补读任务明细的平台（正在读、一个任务都还没有） */
-  const reading = (Object.keys(views) as SourceId[]).filter(id => views[id]?.scanning && taskCount(id) === 0);
+  const reading = SOURCES.filter(id => views[id]?.scanning && taskCount(id) === 0);
   const readProgress: Partial<Record<SourceId, number>> = {};
   for (const id of reading) {
     const n = readPct(views[id]!);
     if (n != null) readProgress[id] = n;
   }
-  // 没连的平台不进标签栏（正停在那一页时留着，免得标签栏里找不到当前页）
-  const sources = connectedSources(views);
-  // 只连了一个平台：总览和它的平台页几乎一样，不放总览，直接进平台页
-  const single = sources.length === 1;
-  const shownTabs = TABS.filter(id => (id === "overview" ? !single || tab === "overview" : isCross(id) || sources.includes(id) || id === tab));
-  useEffect(() => {
-    if (single && tab === "overview") go(sources[0]);
-  }, [single, tab]); // eslint-disable-line react-hooks/exhaustive-deps
-  // 停在没连的平台页上：面板在快照到之前就建好了，那时所有平台都算已连接，打开的页取的是上次记下的平台（默认 Codex）。
-  // 快照到了发现它没连，就换到胶囊显示的那个平台（第一个已连接的），并记下来
-  const srcKey = sources.join();
-  useEffect(() => {
-    if (snaps && !isCross(tab) && !sources.includes(tab)) go(sources[0]);
-  }, [srcKey, tab, !!snaps]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shownTabs = TABS.filter(id => id === "overview" ? sources.length !== 1 : id === "tasks" ? taskSources.length > 0 : sources.includes(id));
+  // 旧页、旧筛选都可能指向刚隐藏的平台。绘制前选好回退页，不把旧平台带进过渡。
+  useLayoutEffect(() => {
+    if (!snaps || welcome) return;
+    if (taskFilter !== "all" && !taskSources.includes(taskFilter)) setTaskFilter("all");
+    const next = safeTab(tab);
+    if (next !== tab) go(next);
+  }, [srcKey, taskKey, tab, !!snaps, !!welcome, taskFilter]); // eslint-disable-line react-hooks/exhaustive-deps
   const tabsKey = shownTabs.join();
   useLayoutEffect(() => setFit(0), [tabsKey]);
   useLayoutEffect(() => {
@@ -189,29 +214,34 @@ export function Panel({ views, overview, snaps, pinned, onClose, onPin, initialT
   const failed = cross ? Object.values(snaps ?? {}).reduce((a, s) => a + (s?.failedFiles ?? 0), 0) : snap?.failedFiles ?? 0;
   const scannedAtMs = cross ? Math.max(0, ...Object.values(snaps ?? {}).map(s => s?.scannedAtMs ?? 0)) || null : snap?.scannedAtMs ?? null;
   // 读取状态不常驻显示，放在刷新按钮的悬停提示里
+  const refreshStatus = [
+    scanning ? fProgress(v?.progress) : scannedAtMs ? `${fTime(new Date(scannedAtMs))} 读取` : "重新读取",
+    failed ? `${failed} 个文件读取失败` : null,
+  ].filter(Boolean).join(" · ");
   const refreshTip = [
-    scanning ? fProgress(v?.progress) : scannedAtMs ? `${fTime(new Date(scannedAtMs))} 读取` : null,
-    snap ? (v?.found ? `本机日志（${snap.homeLabel}）` : `没有找到 ${snap.homeLabel}`) : null,
-    failed ? `${failed} 个文件读不了` : null,
-    "点一下重新读取",
+    refreshStatus,
+    tab === "claude" && setup.consent?.claudeQuota ? "重读本机用量和套餐，额度按原间隔更新"
+      : tab === "agy" && setup.consent?.agyQuota ? "重读用量，最多每 30 秒向本机服务查询一次额度"
+      : snap ? (v?.found ? `本机日志（${snap.homeLabel}）` : `没有找到 ${snap.homeLabel}`) : null,
   ].filter(Boolean).join("\n");
   const ready = cross ? !!snaps : !!views[tab];
   // 后台还没回应（刚启动）：过一会儿还没有数据才显示"正在读取"，平时一闪而过的空白不出字
   const booting = <section className="empty-state boot"><EmptyIcon kind="wait" /><h4>正在读取</h4></section>;
   const content = (p: PageItem) => {
-    if (p.tab === "overview") return snaps ? <OverviewPage all={overview} views={views} onOpen={go} /> : booting;
-    if (p.tab === "tasks") return <TasksPage data={tasks} filter={taskFilter} onFilter={setTaskFilter} reading={reading} progress={readProgress} sources={sources} />;
-    if (p.tab === "settings") return <SettingsPage />;
-    const pv = views[p.tab];
-    if (pv?.off) return <OffPage id={p.tab} />;
-    if (pv) return <PlatformPage v={pv} taskCount={taskCount(p.tab)} onTasks={() => openTasks(p.tab as SourceId)} />;
-    return snaps ? (
-      <section className="soon">
-        <PlatformIcon id={p.tab} size={48} />
-        <h4>{PLATFORM_NAME[p.tab]}</h4>
-        <p className="muted">即将支持</p>
+    if (p.tab === "settings") return <SettingsPage setup={setup} desktop={desktop} hidden={hidden} open={open && !p.leaving} />;
+    if (!snaps) return booting;
+    if (!sources.length) return p.leaving ? null : (
+      <section className="empty-state">
+        <EmptyIcon kind="search" />
+        <h4>{hidden.length ? "暂无显示的平台" : "还没有已连接的平台"}</h4>
+        <button className="pill-btn" onClick={() => go("settings")}>选择平台</button>
       </section>
-    ) : booting;
+    );
+    if (p.tab === "overview") return <OverviewPage all={overview} views={views} focus={overviewFocus} onFocus={setOverviewFocus} onOpen={go} />;
+    if (p.tab === "tasks") return <TasksPage data={tasks} filter={taskFilter} onFilter={setTaskFilter} reading={reading} progress={readProgress} sources={taskSources} />;
+    const pv = views[p.tab];
+    if (!pv || !sources.includes(p.tab)) return null;
+    return <PlatformPage v={pv} taskCount={pv.balanceOnly ? null : taskCount(p.tab)} onTasks={() => openTasks(p.tab as SourceId)} />;
   };
   const backdrop = bd && (
     <div className={`bd${bdReady === bd.url ? " on" : ""}`} aria-hidden="true"
@@ -243,11 +273,12 @@ export function Panel({ views, overview, snaps, pinned, onClose, onPin, initialT
           })}
         </nav>
         <div className="p-actions">
+          {saveFailed && <span className="save-error" role="alert" data-tip="本次设置已生效，重启后可能恢复旧设置">未保存</span>}
           {ready && !onSettings && (
             <button className={`icon-btn${scanning ? " spin" : ""}${failed ? " warn" : ""}`} data-tip={refreshTip} aria-label="重新读取" onClick={() => void refresh(cross ? "overview" : tab)}><RefreshIcon /></button>
           )}
-          <button className={`icon-btn${onSettings ? " on" : ""}`} aria-pressed={onSettings} aria-label="设置" data-tip={onSettings ? "返回" : "设置"} onClick={() => go(onSettings ? beforeSettings.current : "settings")}><GearIcon /></button>
-          <button className={`icon-btn${pinned ? " on" : ""}`} aria-pressed={pinned} aria-label={pinned ? "已置顶" : "未置顶"} data-tip={pinned ? "已置顶 · 点一下取消" : "未置顶 · 点一下置顶"} onClick={() => (onPin ?? setPinned)(!pinned)}><PinIcon on={pinned} /></button>
+          <button className={`icon-btn${onSettings ? " on" : ""}`} aria-pressed={onSettings} aria-label="设置" data-tip={onSettings ? "返回" : "设置"} onClick={() => go(onSettings ? safeTab(beforeSettings.current) : "settings")}><GearIcon /></button>
+          <button className={`icon-btn${pinned ? " on" : ""}`} aria-pressed={pinned} aria-label="固定面板" data-tip={pinned ? "面板已固定，自动收起暂停" : "固定面板，暂停自动收起"} onClick={() => void setDesktop("panelPinned", !pinned)}><PinIcon on={pinned} /></button>
           <button className="icon-btn" data-tip="收起（Esc）" aria-label="收起" onClick={close}><CloseIcon /></button>
         </div>
       </header>

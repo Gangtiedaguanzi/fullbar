@@ -1,171 +1,125 @@
-<!-- 应用名：中文"满格"，英文"FullBar"；一句话介绍"你的 AI 电量条"（12-06 定）。图片在 docs/images/，全部是示例数据。 -->
-<p align="center">
-  <img src="docs/images/icon.png" width="112" alt="">
-</p>
+<p align="center"><img src="docs/images/icon.png" width="108" alt=""></p>
 <h1 align="center">满格 · FullBar</h1>
-<p align="center"><b>你的 AI 电量条。让每个 AI 都满格。</b><br>像看手机电量一样看 AI 额度：还剩几格、几点充满、花了多少，桌面上一眼看清。</p>
-<p align="center">Codex · Claude Code · Antigravity · DeepSeek　｜　Windows · macOS　｜　数据只存本机</p>
-<p align="center">中文 · <a href="README.en.md">English</a></p>
+<p align="center">作者与维护者　<a href="https://github.com/Gangtiedaguanzi"><b>Gangtiedaguanzi</b></a></p>
+<p align="center"><b>你的 AI 电量条</b><br>开工前看一眼，哪家还剩几格、几点重置、今天用了多少。</p>
+<p align="center">Windows · macOS　｜　数据只存本机　｜　免费开源</p>
+<p align="center"><a href="https://github.com/Gangtiedaguanzi/fullbar/releases/latest"><b>下载最新版</b></a>　·　<a href="#安装">安装和更新</a>　·　<a href="https://github.com/Gangtiedaguanzi/fullbar/releases">版本记录</a>　·　<a href="README.en.md">English</a></p>
 
-<p align="center"><img src="docs/images/hero.jpg" alt="桌面上的胶囊和展开的毛玻璃面板"></p>
+<p align="center"><img src="docs/images/hero.jpg" width="840" alt="满格的桌面胶囊和六平台总览，选中 Codex 查看本周余量和重置时间"><br><sub>截图使用虚构数据。界面支持浅色、深色和跟随系统。</sub></p>
 
-## 为什么做它
+## 0.2.0 有什么新变化
 
-同时开着好几个 AI 编程助手，每家的额度窗口都不一样：有的 5 小时一轮，有的按周重置，有的按余额扣。
-最常见的结局是：活干到一半，突然被限流，才知道额度早就见底了。
+正在改一段代码，Antigravity 显示只剩 19%。是这五小时快用完了，还是这周快用完了？点开平台页，就能分开看 Gemini 和 Claude/GPT 各自的额度窗口。
 
-满格把它们收进屏幕边的一颗小胶囊里：**还剩多少、什么时候重置、这个月花了多少**，看一眼就知道。
-
-## 它能做什么
-
-### 桌面胶囊
-
-<img src="docs/images/capsule.jpg" width="420" align="right" alt="">
-
-- 常驻屏幕边，显示当前平台的**剩余额度**和**重置倒计时**
-- 滚轮切换平台，点圆环切换 5 小时 / 每周额度
-- 拖到哪停哪，自动贴边，多块屏幕各记各的位置
-- 额度偏紧变黄、告急变红并闪一下；空闲时自动变淡，不打扰
-- 有程序全屏时自动让开（Windows）
-
-<br clear="right">
-
-### 毛玻璃面板
-
-点一下胶囊，面板从胶囊里"长"出来：
-
-- **额度**：剩余、已用、重置时间，5 小时和每周窗口分开看
-- **用量**：近 1 天、近 30 天、累计 token
-- **成本估算**：按各家公开价目表估算，按天柱状图
-- **活动日历**：每天 / 每周 / 累计三种视图的热力图
-- **总览**：四个平台放在一页比较
-- 外观：浅色 / 深色两套，跟随系统，也可以在设置里手动选
-- 材质：Windows 用 Mica / Acrylic 毛玻璃，macOS 用系统原生模糊；动效全部是弹簧曲线，跟随屏幕刷新率
-
-<p align="center"><img src="docs/images/panel.jpg" width="720" alt="平台页：浅色和深色"></p>
-
-### 任务页
-
-按"会话 × 模型"列出每个任务用了多少 token、估算花了多少钱；子 agent 的用量自动并进它的主任务。
-
-<p align="center"><img src="docs/images/tasks.jpg" width="720" alt="任务页"></p>
-
-## 支持的平台
-
-| 平台 | 本地读取（只取元数据） | 联网（可在设置里关） |
-|---|---|---|
-| Codex | 本机会话记录里的 token 数和额度记录 | 不联网 |
-| Claude Code | 本机会话记录里的 token 数 | 用 Claude Code 自己的登录查 5 小时 / 每周额度（`api.anthropic.com`） |
-| Antigravity | 本机对话库里的 token 数和项目名 | 只连本机 Antigravity 自带的服务查额度 |
-| DeepSeek（DeepSeek Harness） | 本机会话记录里的 token 数 | 用你的 API key 查余额（`api.deepseek.com`） |
-
-## 隐私与安全
-
-- **数据只存本机**：用量和设置只存在本机的 App 数据目录里，没有服务器、没有账号、没有云同步、没有统计上报。联网的只有上面表里的额度 / 余额查询和下面的检查更新，都能关。
-- **只读元数据**：会话记录里只取时间、模型、token 数、会话 id、工作目录名；**不读、不存、不显示对话内容和会话标题**。
-- **每一项都要你同意**：第一次启动时逐项列出读什么、连哪个网址；没同意的项不会读取（只检测工具装没装）。设置里随时能关。
-- **凭据不落盘**：Claude 额度用 Claude Code 自己保存的登录，只在内存里用一下，不另存、不打日志、不显示；DeepSeek 的 key 存在系统凭据管理器 / 钥匙串里。
-- **只读不改**：不修改任何 AI 工具的文件和配置；读别的程序的日志时允许它同时写入。
-- **检查更新**：启动后和每 12 小时连一次 github.com，看有没有新版本；可以在设置里关。
-- **不拖慢电脑**：后台低优先级线程、限速、增量读取，只读新增的部分。
-- 源码公开，欢迎审查；发现安全问题请看 [SECURITY.md](SECURITY.md)。
+- **六个平台放在一起。** 新增 Grok Build 和 WorkBuddy。总览里点任意一个平台，放大看它的数字，其他五个仍留在旁边。
+- **显示和授权分开。** 暂时不用的平台可以从界面藏起来，已经允许的记录继续进行。要停止读取，在设置里关掉对应的「记录」或「额度」。
+- **查到具体任务。** 搜「智谱」或「MiniMax」，同一任务里其他模型的用量不会混进结果。还可以单独查询两家的中国区订阅余量。
+- **桌面留给自己。** 胶囊可以折叠或隐藏。面板和胶囊各有一个图钉，鼠标离开面板后可选 1 分钟、5 分钟或从不收起。Mac 菜单栏可显示剩余百分比。
 
 ## 安装
 
-### 方法一：一行命令（最省事，也适合交给 AI）
+**已经装了 0.1.0？** 在设置底部找到「版本」，点「检查」，看到新版本后点「更新」。Mac 请先将 FullBar 放进「应用程序」。也可以从 [GitHub Releases](https://github.com/Gangtiedaguanzi/fullbar/releases/latest) 下载最新版手动安装。
 
-**Windows**：打开 PowerShell，粘贴后回车：
+| 系统 | 下载文件 | 打开方式 |
+|---|---|---|
+| Windows 10 / 11，x64 | 文件名以 `_x64-setup.exe` 结尾 | 双击安装到当前用户。缺少 WebView2 时安装器会引导安装 |
+| macOS 11 及以上，Apple 芯片和 Intel | 文件名以 `_universal.dmg` 结尾 | 打开磁盘映像，把 FullBar 拖到「应用程序」再打开 |
+
+安装包暂无 Windows 发布者签名和 Apple 开发者签名，系统可能提示无法验证。请核对来源，只安装你信任的文件。应用内更新另外使用签名校验。`latest.json`、`.sig` 和 `.app.tar.gz` 供更新程序使用，手动安装只要表中对应的文件。
+
+<details>
+<summary>也可以用一行命令安装或更新</summary>
+
+在自己的电脑上打开系统终端。命令会下载并运行仓库中的脚本，请先看 [Windows 脚本](install.ps1) 或 [Mac 脚本](install.sh)，确认脚本来源与安装位置。AI 工具的隔离终端可能把应用装到临时目录。
+
+**Windows PowerShell**
 
 ```powershell
 irm https://raw.githubusercontent.com/Gangtiedaguanzi/fullbar/main/install.ps1 | iex
 ```
 
-**macOS**：打开"终端"，粘贴后回车：
+**macOS 终端**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Gangtiedaguanzi/fullbar/main/install.sh | sh
 ```
 
-它会自动下载最新版、装好并打开，十几秒完成；以后要更新，再运行一次。Mac 上如果之前双击打开被拦过，先在那个提示上点“完成”，再运行这行命令。命令行下载的文件不带"来自互联网"的标记，所以不会遇到方法二里的系统拦截（安装包本身同样没有代码签名）。脚本只有几十行，可以先看再运行：[install.ps1](install.ps1)、[install.sh](install.sh)。
+</details>
 
-**让 AI 帮你装**：把下面这段话发给能操作你电脑的 AI 助手（Codex、Claude Code 等）：
+## 从一颗胶囊开始
 
-> 帮我安装 FullBar（满格）。仓库是 https://github.com/Gangtiedaguanzi/fullbar ，请按 README"安装"一节里对应我系统的那一行命令，在终端里运行，装完告诉我结果。
+第一次打开时，先在欢迎页选好可以读取的项目。把鼠标停在开关上能看见数据来源。确认「开机启动」和「检查更新」的选择后，点「开始使用」。首轮统计需要一点时间。以后遇到新的读取项，可以在「确认读取权限」里保存选择或暂不开启。
 
-只能聊天、不能操作电脑的 AI（比如 ChatGPT 网页版）装不了，请用方法二。
+<p align="center"><img src="docs/images/capsule.jpg" width="620" alt="深浅两色的六种胶囊，分别显示额度、余额或今日用量"></p>
 
-### 方法二：下载安装包
+滚轮切换平台，有两个额度窗口时点圆环切换本周和 5 小时。点胶囊展开面板，看近期用量、缓存命中率和成本估算。活动页的每天和累计用方格显示，每周用柱状图显示。
 
-到 [Releases](../../releases) 下载最新版：
+<p align="center"><img src="docs/images/panel.jpg" width="900" alt="Grok Build 和 WorkBuddy 的近七天用量、缓存命中率与活动图"></p>
 
-**Windows 10 / 11**：下载 `FullBar_x.y.z_x64-setup.exe`，双击安装（装在当前用户下，不需要管理员权限；没有 WebView2 的老系统会自动装上）。
-安装包还没有代码签名，Windows 可能拦两次，都是正常现象：
+**想知道 token 花在哪了？** 任务页能按项目、平台、模型或会话 ID 搜索。下面右图搜了「智谱」，结果只统计匹配的模型。能确定的子任务会并回主任务。
 
-1. **下载时**：Edge 可能提示"通常不会下载 FullBar_0.1.0_x64-setup.exe"，先不把文件给你。在下载列表里把鼠标移到这一条上，点 **… → 保留**；如果再让你确认，继续选保留。
-2. **运行时**：弹出"Windows 已保护你的电脑"，点 **更多信息 → 仍要运行**。
+<p align="center"><img src="docs/images/tasks.jpg" width="900" alt="全部任务与按智谱模型筛选的结果"></p>
 
-**macOS 11 及以上**（Intel 和 Apple 芯片）：下载 `FullBar_x.y.z_universal.dmg`，把 FullBar 拖进"应用程序"。
-安装包没有苹果开发者签名，直接打开会被系统拦下。下面两种办法任选一种，只要做一次：
+## 每个数字从哪来
 
-- **先去掉标记，就不会被拦**：打开 dmg **之前**，在终端运行下面这行，然后再打开 dmg、拖进"应用程序"、正常打开。
+| 工具 | 本机记录 | 额度或余额 |
+|---|---|---|
+| Codex | 本机会话的用量和额度快照 | 跟随本机记录更新，不主动联网查询 |
+| Claude Code | 会话用量 | 允许后用 Claude Code 的登录向 `api.anthropic.com` 查询 |
+| Antigravity | 会话用量和项目文件夹名 | 连接本机正在运行的服务。按服务返回的额度组分别展示 |
+| DeepSeek Harness | 会话用量 | 允许后用你的 API key 向 `api.deepseek.com` 查询余额 |
+| Grok Build | `usage.json` 中的用量 | 胶囊显示今日用量，本机记录不提供订阅剩余百分比 |
+| WorkBuddy | 主会话与子任务用量、缓存命中率 | 胶囊显示今日用量，记录不能确定余量或实际扣费 |
 
-```sh
-xattr -d com.apple.quarantine ~/Downloads/FullBar_*_universal.dmg
-```
+**另有两项手动查询。** 在设置中选择 MiniMax M Plan（`api.minimax.cn`）或智谱 GLM Coding Plan（`open.bigmodel.cn`），使用相应的中国区订阅密钥查询。两家可以各自刷新、断开。密钥只在内存中使用，断开对应查询或退出应用即清除。订阅余量不会再计入任务用量。
 
-- **被拦之后放行**：第一次双击打开会提示 Apple **无法验证** FullBar。点 **完成**（不要点蓝色的"移到废纸篓"），再到 **系统设置 → 隐私与安全性**，在页面最下面点 **仍要打开**，再确认一次。这个按钮要先被拦过一次才会出现。
+<p align="center"><img src="docs/images/settings.jpg" width="900" alt="设置长图，显示、记录、额度三列开关，独立订阅查询与桌面偏好。左侧为 Mac 选项示例"></p>
 
-> 第一次读取 Claude Code 的登录时，钥匙串可能问一次是否允许，点"始终允许"即可。
+## 隐私与权限
 
-## 第一次打开
-
-欢迎页会列出本机检测到的工具，以及每一项读什么、连哪个网址（鼠标悬停看说明）。点 **开始使用** 就好；不想用的项先关掉。
-
-- **Claude 额度**：本机没有 Claude Code 的登录时，点 Claude 旁边的 **连接**，在浏览器里点一次同意（登录由 Claude Code 自己保存）。需要装有 Claude Code 命令行。
-- **DeepSeek 余额**：装了 DeepSeek Harness 并保存过 API key 的，可以直接用它；也可以在 DeepSeek 页粘贴一个 key，或设环境变量 `DEEPSEEK_API_KEY`。
-- **开机启动**、**检查更新**：默认打开，可以取消。
-
-第一次读取本机记录要一两分钟（重度用户更久），读完自动显示。
+- 无需注册 FullBar 账号。没有统计上报或云同步。设置与用量保存在本机，查询额度、登录和检查更新等操作会联系相应服务。
+- 对其他工具的用量记录只读，提取时间、模型、token 数、会话标识、工作目录名等元数据。不会把对话正文和标题记入账本或展示出来。
+- Claude 的「连接」和可选后台续期交给本机 Claude Code 完成。FullBar 不另存 Claude 的登录。Mac 钥匙串可能询问是否允许访问。
+- 手动保存的 DeepSeek key 放在系统凭据管理器或钥匙串中。也可使用 `DEEPSEEK_API_KEY`。使用 Harness 保存的 key 需要单独允许。
+- 自动检查更新可在设置里关闭，仍能手动检查。发现安全问题请按 [安全说明](SECURITY.md) 私下反馈。
 
 ## 常见问题
 
-**成本准吗？** 是按各家公开价目表和 token 数算出的估算，不是账单；订阅制用户可以把它当成"如果按量付费要花多少"。
+**为什么旧额度显示「未同步」？** 历史读数不能证明当前还剩多少。恢复数据来源后再刷新。Codex 需要这台电脑产生新记录，手机、网页或其他电脑上的使用不会在这里实时同步。
 
-**为什么有的平台显示"即将支持"或"未找到"？** 本机没装、没用过，或者你没有授权读取它。
+**成本和耗尽时间准吗？** 按有价格的用量估算成本，用近期消耗速度估计时间。订阅费用、赠送额度等可能与估算不同，以服务商账单为准。缺少可靠价格时显示「未知」，不能按零元理解。
 
-**会不会被各家封号？** 本地只读自己电脑上的记录；联网的两项只查额度和余额，用的是官方接口和你自己的登录 / key，频率很低。
+**隐藏了胶囊怎么找回来？** Windows 从系统托盘打开，Mac 从菜单栏打开。菜单栏图标被刘海或其他图标挡住时，在访达里再次打开 FullBar。然后在设置里打开「桌面胶囊」。面板固定时暂停自动收起。
 
-**Codex 额度为什么显示"待刷新"？** Codex 的额度只来自这台电脑上的会话日志：在这台电脑上用一次 Codex 才会刷新；云端任务、网页、手机和别的电脑上用掉的额度，这里看不到。
+**如何卸载？** 先在设置里关闭「开机启动」并退出。Windows 在「设置 → 应用」卸载，Mac 把 FullBar 移至废纸篓。
 
-**怎么卸载？** 先在 FullBar 的设置里关掉 **开机启动**，再卸载：
+<details>
+<summary>需要彻底清理本机数据时</summary>
 
-- **Windows**：到"设置 → 应用"里卸载 FullBar。要清干净，再手动删数据目录 `%APPDATA%\app.fullbar.desktop` 和 `%LOCALAPPDATA%\app.fullbar.desktop`；粘贴过 DeepSeek key 的，到"凭据管理器 → Windows 凭据"里删掉名字带 `usage-cockpit` 的那一条。
-- **macOS**：把 FullBar 拖进废纸篓。要清干净，再删数据目录 `~/Library/Application Support/app.fullbar.desktop/`，以及两个很小的缓存目录 `~/Library/Caches/app.fullbar.desktop/`、`~/Library/WebKit/app.fullbar.desktop/`；粘贴过 DeepSeek key 的，在"钥匙串访问"里搜 `usage-cockpit` 删掉。如果卸载前忘了关开机启动，删掉 `~/Library/LaunchAgents/FullBar.plist`，否则登录时系统还会去找它。
+以下操作会删除本机历史，按需备份后再清理。
+
+- Windows 的应用目录为 `%APPDATA%\app.fullbar.desktop` 和 `%LOCALAPPDATA%\app.fullbar.desktop`。
+- Mac 的数据和缓存位于 `~/Library/Application Support/app.fullbar.desktop/`、`~/Library/Caches/app.fullbar.desktop/`、`~/Library/WebKit/app.fullbar.desktop/`。忘记关开机启动时，检查 `~/Library/LaunchAgents/FullBar.plist`。
+- 手动保存过 DeepSeek key 的用户可以在 Windows 凭据管理器或 Mac 钥匙串中查找 `usage-cockpit`，只删除属于 FullBar 的对应条目。
+
+</details>
 
 ## 开发
 
-先装好（详见 [Tauri 的环境准备](https://tauri.app/start/prerequisites/)）：
-
-- Node.js 20.19+ 或 22.12+
-- Rust stable（用 [rustup](https://rustup.rs) 装）
-- Windows：Visual Studio 生成工具，勾选"使用 C++ 的桌面开发"；WebView2 在 Windows 10 / 11 上一般已经有了
-- macOS：Xcode 命令行工具（`xcode-select --install`）
+建议使用与 GitHub Actions 一致的 Node.js 24、Rust stable 和 [Tauri 所需的系统工具](https://tauri.app/start/prerequisites/)。Windows 需要 Visual Studio 的「使用 C++ 的桌面开发」和 WebView2，Mac 需要 Xcode 命令行工具。
 
 ```sh
 npm ci
-npm run dev          # 浏览器里看界面（示例数据）
-npx tauri dev        # 桌面版
-npm test             # 前端测试
-cargo test --lib --manifest-path src-tauri/Cargo.toml
-npm run audit:public # 发布前的隐私扫描
-
-# 本地打安装包（产物在 src-tauri/target/release/bundle/）
-npx tauri build --config src-tauri/tauri.no-updater.conf.json
+npm run dev          # 浏览器预览，只用示例数据
+npx tauri dev        # 桌面版，启动后按设置读取本机数据
+npm test
+cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
+npm run audit:public
 ```
 
-- 本地打包要带 `--config src-tauri/tauri.no-updater.conf.json`：本机没有自动更新的签名私钥，直接 `npx tauri build` 会在最后一步报 "A public key has been found, but no private key" 并失败。这样打出来的包功能完整，只是不带自动更新文件。
-- 界面预览单文件：`npm run build && node scripts/build-preview.mjs <输出.html>`。
-- 正式发布的安装包由 GitHub Actions 打（`.github/workflows/release.yml`，带更新签名），macOS 说明见 [docs/dev/macos.md](docs/dev/macos.md)，发版步骤见 [docs/dev/release.md](docs/dev/release.md)。
+- 用 `npm run build` 和 `node scripts/build-preview.mjs FullBar.html` 生成可离线打开的单文件示例。
+- 本地打包用 `npx tauri build --config src-tauri/tauri.no-updater.conf.json`，产物在 `src-tauri/target/release/bundle/`，不生成更新签名。
+- 正式安装包和更新签名由 [GitHub Actions](.github/workflows/release.yml) 生成。另见 [macOS 说明](docs/dev/macos.md) 和 [发版步骤](docs/dev/release.md)。
 
 ## 赞助
 
@@ -178,6 +132,6 @@ npx tauri build --config src-tauri/tauri.no-updater.conf.json
 
 ## 许可证与致谢
 
-[MIT](LICENSE)。基于 [codex-cockpit](https://github.com/HouSiyuan2001/codex-cockpit) 修改，它又基于 [Quota Float](https://github.com/silverlion2/quota-float)，上游的许可证声明保留在 LICENSE 里；第三方声明见 [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)。
+[MIT](LICENSE)。基于 [codex-cockpit](https://github.com/HouSiyuan2001/codex-cockpit) 修改，它又基于 [Quota Float](https://github.com/silverlion2/quota-float)，上游的许可证声明保留在 LICENSE 里。第三方声明见 [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)。
 
-> 独立社区项目，不是 OpenAI、Anthropic、Google 或 DeepSeek 的官方产品，和它们没有合作或背书关系。文中的产品名归各自所有者。
+> 满格是独立的社区项目。产品名称归各自所有者，提及平台仅为说明兼容性，不代表官方合作或背书。

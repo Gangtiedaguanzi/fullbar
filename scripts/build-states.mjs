@@ -9,6 +9,14 @@ const app = Buffer.from(readFileSync(src, "utf8"), "utf8").toString("base64");
 
 /** [分组, [标签, 参数, 看什么]] */
 const GROUPS = [
+  ["0.2.0 · 国内客户端与订阅", [
+    ["六平台总览", "workbuddy=normal&grok=normal&tab=overview&mac=1", "快切、胶囊和任务均可切换到 WorkBuddy"],
+    ["额度分组与消耗", "workbuddy=normal&grok=normal&tab=agy&cap=agy", "胶囊仍用 Gemini，悬停百分比查看各窗口速度"],
+    ["国内订阅", "workbuddy=normal&grok=normal&tab=settings", "点击 MiniMax 或智谱 GLM 的查询，只使用内置示例"],
+    ["WorkBuddy", "workbuddy=normal&tab=workbuddy&cap=workbuddy", "本地用量与缓存命中率，不虚构余额"],
+    ["任务与模型", "workbuddy=normal&tab=tasks", "搜索智谱、MiniMax，仅合计匹配模型"],
+    ["新发现 WorkBuddy", "new=workbuddy", "默认不授权"],
+  ]],
   ["1 · Codex 档位", [
     ["Plus：5 小时 + 每周", "state=plus&tab=codex&cap=codex", "胶囊点圆环切 5h / 周；面板主电池是本周，5 小时是细条"],
     ["Pro：只有每周", "state=normal&tab=codex&cap=codex", "只有一条额度，有积分"],
@@ -45,6 +53,8 @@ const GROUPS = [
   ]],
   ["6 · 刚装好 / 只连一个", [
     ["刚装好：欢迎页", "welcome=1&tools=some&cap=codex", "首次启动"],
+    ["欢迎页 · 六平台", "welcome=1&tools=all&grok=normal&workbuddy=normal&mac=1", "授权列表可滚动，底部按钮完整"],
+    ["确认权限 · DeepSeek", "new=ds&tools=all&mac=1", "含 Harness 子行和两个操作按钮"],
     ["一个平台都没连", "state=missing&claude=missing&agy=missing&ds=missing&tasks=empty&tab=overview&cap=codex", "一个都没连时全部显示，不留空页"],
     ["只连了 Codex", "claude=missing&agy=missing&ds=missing&tab=overview&cap=codex", "总览只有一张卡，占满一行；滚轮不切换"],
     ["只连 Antigravity、不指定打开哪页", "state=missing&claude=missing&ds=missing&agy=free", "面板先按上次的平台（默认 Codex）建好，数据到了发现没连，换到 Antigravity；不应停在\u201c没有找到 Codex 数据\u201d"],
@@ -81,6 +91,7 @@ const GROUPS = [
     ["Codex Free + DeepSeek 余额低", "state=free&claude=missing&agy=missing&ds=low&tab=overview", ""],
     ["三个（没有 DeepSeek）", "state=normal&claude=ultra&agy=normal&ds=missing&tab=overview", "总览三张卡"],
     ["四个都连、各有状况", "state=stale&claude=expired&agy=off&ds=nokey&tab=overview", "待刷新、未运行、未设置同时出现"],
+    ["Antigravity 隔夜未启动", "agy=cached&tab=agy&cap=agy", "本周 69%，5 小时 88%。标未同步，悬停显示上次读取时间，不推算重置"],
   ]],
   // 胶囊放在一个 236 宽、和真窗口一样的盒子里；鼠标移到胶囊上点右侧的折叠按钮，再点圆点展开
   ["10 · 胶囊折叠成圆点", [
@@ -181,6 +192,7 @@ const html = `<!doctype html>
     iframe.srcdoc = APP.replace("<head>", "<head><script>" + SHIM + "window.__UC_Q=" + JSON.stringify(q + "&theme=" + THEME + extra) + "<\\/script>");
   }
   window.loadQ = loadQ;
+  ${readFileSync(new URL("./check-ready.js", import.meta.url), "utf8")}
   function show(i) {
     i = (i + items.length) % items.length;
     if (cur >= 0) items[cur].b.removeAttribute("aria-current");

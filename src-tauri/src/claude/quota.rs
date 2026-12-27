@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::common::net::{self, HttpErr};
@@ -50,24 +51,64 @@ pub fn parse_credential(raw: &str) -> Option<Credential> {
     if token.is_empty() {
         return None;
     }
-    let plan: Option<String> = o.get("subscriptionType").and_then(Value::as_str).map(|s| s.chars().take(32).collect());
-    // 档位倍数：rateLimitTier 形如 default_claude_max_20x → "max 20x"（界面再首字母大写）
-    let mult = o.get("rateLimitTier").and_then(Value::as_str).and_then(tier_multiplier);
     Some(Credential {
         token: token.to_string(),
         expires_at_ms: o.get("expiresAt").and_then(Value::as_i64),
-        plan: plan.map(|p| match mult {
-            Some(m) if !p.contains(&m) => format!("{p} {m}"),
-            _ => p,
-        }),
+        plan: plan_label(o.get("subscriptionType").and_then(Value::as_str), o.get("rateLimitTier").and_then(Value::as_str)),
     })
+}
+
+fn plan_label(sub: Option<&str>, tier: Option<&str>) -> Option<String> {
+    let plan: String = sub.map(str::trim).filter(|s| !s.is_empty())?.chars().take(32).collect();
+    // 降级后 subscriptionType 可能先变成 pro，不能给它拼上残留的 max_5x。
+    let mult = tier.filter(|t| t.split(['_', '-']).any(|s| s.eq_ignore_ascii_case("max"))).and_then(tier_multiplier);
+    Some(match mult {
+        Some(m) if plan.eq_ignore_ascii_case("max") => format!("{plan} {m}"),
+        _ => plan,
+    })
+}
+
+/// 手动刷新仅反序列化套餐字段，忽略令牌和其他内容。完整的授权读取仅留给原有的额度流程。
+fn parse_local_plan(raw: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Fields {
+        subscription_type: Option<String>,
+        rate_limit_tier: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Login {
+        #[serde(rename = "claudeAiOauth")]
+        oauth: Option<Fields>,
+    }
+    let fields = match serde_json::from_str::<Login>(raw).ok()?.oauth {
+        Some(fields) => fields,
+        None => serde_json::from_str::<Fields>(raw).ok()?,
+    };
+    plan_label(fields.subscription_type.as_deref(), fields.rate_limit_tier.as_deref())
+}
+
+pub fn local_plan() -> Option<String> {
+    read_plan_from(credential_paths(), || from_keychain(parse_local_plan))
+}
+
+fn read_plan_from(paths: Vec<PathBuf>, fallback: impl FnOnce() -> Option<String>) -> Option<String> {
+    // 当前记录没有套餐字段时不能再去另一个账户找名称。
+    for path in paths {
+        match std::fs::read_to_string(path) {
+            Ok(text) => return parse_local_plan(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        }
+    }
+    fallback()
 }
 
 pub fn load_credential() -> Option<Credential> {
     credential_paths()
         .into_iter()
         .find_map(|p| std::fs::read_to_string(p).ok().and_then(|t| parse_credential(&t)))
-        .or_else(keychain_credential)
+        .or_else(|| from_keychain(parse_credential))
 }
 
 /// Mac 上 Claude Code 用系统自带的 `security` 命令把登录信息存进钥匙串（通用密码，服务名 "Claude Code-credentials"，
@@ -75,11 +116,11 @@ pub fn load_credential() -> Option<Credential> {
 /// 所以也用它来读：不弹"输入钥匙串密码"的窗（App 自己直接读会弹，而且换一个版本、重编译一次就要再弹）。
 /// 用户 2026-12-05 同意读这一条：只在内存里用来查额度，不存盘、不打日志。读不到返回 None（Claude 页显示"未登录"）。
 #[cfg(target_os = "macos")]
-fn keychain_credential() -> Option<Credential> {
+fn from_keychain<T>(parse: fn(&str) -> Option<T>) -> Option<T> {
     let raw = security_find(true)?;
     let raw = raw.trim();
     // 内容里有非 ASCII 字符时 `security -w` 输出十六进制
-    parse_credential(raw).or_else(|| parse_credential(&String::from_utf8(hex_decode(raw)?).ok()?))
+    parse(raw).or_else(|| parse(&String::from_utf8(hex_decode(raw)?).ok()?))
 }
 
 /// Mac：钥匙串里有没有 Claude Code 的登录（只看条目在不在，不读内容，不弹窗）
@@ -137,7 +178,7 @@ pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn keychain_credential() -> Option<Credential> {
+fn from_keychain<T>(_parse: fn(&str) -> Option<T>) -> Option<T> {
     None
 }
 
@@ -331,34 +372,34 @@ fn parse_legacy(v: &Value) -> Vec<Limit> {
 }
 
 pub enum Fetch {
-    Ok(Vec<Limit>, Option<String>),
+    Ok(Vec<Limit>),
     /// 没找到登录信息
     Login,
     /// 过期或 401 / 403
-    Expired(Option<String>),
+    Expired,
     /// 连不上、超时、服务器出错（例如刚合盖唤醒还没联网）：过一会儿就可以再试
     Error,
     /// 429：官方接口让我们慢一点，照常隔 10 分钟再试
     RateLimited,
 }
 
-pub fn fetch(now_ms: i64) -> Fetch {
-    let Some(cred) = load_credential() else { return Fetch::Login };
-    let plan = cred.plan.clone();
+/// 额度接口失败不代表本机的套餐信息也失效，两者独立返回。
+pub fn fetch(now_ms: i64) -> (Fetch, Option<String>) {
+    let Some(cred) = load_credential() else { return (Fetch::Login, None) };
+    (request_limits(&cred, now_ms), cred.plan)
+}
+
+fn request_limits(cred: &Credential, now_ms: i64) -> Fetch {
     if cred.expires_at_ms.is_some_and(|e| e <= now_ms) {
-        return Fetch::Expired(plan);
+        return Fetch::Expired;
     }
     let Some(c) = net::client() else { return Fetch::Error };
     match net::get_json(&c, USAGE_URL, &cred.token, &[("anthropic-beta", OAUTH_BETA)]) {
         Ok(v) => {
             let limits = parse_usage(&v);
-            if limits.is_empty() {
-                Fetch::Error
-            } else {
-                Fetch::Ok(limits, plan)
-            }
+            if limits.is_empty() { Fetch::Error } else { Fetch::Ok(limits) }
         }
-        Err(HttpErr::Unauthorized) => Fetch::Expired(plan),
+        Err(HttpErr::Unauthorized) => Fetch::Expired,
         Err(HttpErr::RateLimited) => Fetch::RateLimited,
         Err(HttpErr::Other) => Fetch::Error,
     }
@@ -506,11 +547,30 @@ mod tests {
     }
 
     #[test]
+    fn local_plan_only_needs_subscription_fields() {
+        assert_eq!(parse_local_plan(r#"{"claudeAiOauth":{"subscriptionType":"pro","rateLimitTier":"default_claude_max_5x","ignored":23}}"#).as_deref(), Some("pro"));
+        assert_eq!(parse_local_plan(r#"{"subscriptionType":"max","rateLimitTier":"default_claude_max_20x"}"#).as_deref(), Some("max 20x"));
+        assert_eq!(parse_local_plan(r#"{"claudeAiOauth":{}}"#), None);
+        assert_eq!(parse_local_plan("not json"), None);
+    }
+
+    #[test]
+    fn missing_plan_never_falls_through_to_another_account() {
+        let temp = tempfile::tempdir().unwrap();
+        let active = temp.path().join("synthetic.json");
+        std::fs::write(&active, r#"{"claudeAiOauth":{}}"#).unwrap();
+        assert_eq!(read_plan_from(vec![active], || panic!("unexpected fallback")), None);
+    }
+
+    #[test]
     fn plan_label_includes_tier_multiplier() {
         let c = |sub: &str, tier: &str| parse_credential(&format!(r#"{{"claudeAiOauth":{{"accessToken":"synthetic","subscriptionType":"{sub}","rateLimitTier":"{tier}"}}}}"#)).unwrap().plan;
         assert_eq!(c("max", "default_claude_max_20x").as_deref(), Some("max 20x"));
         assert_eq!(c("max", "default_claude_max_5x").as_deref(), Some("max 5x"));
         assert_eq!(c("pro", "default_claude_ai").as_deref(), Some("pro"));
+        assert_eq!(c("pro", "default_claude_max_5x").as_deref(), Some("pro"));
+        assert_eq!(c(" Max ", "default_claude_max_5x").as_deref(), Some("Max 5x"));
+        assert_eq!(c(" ", "default_claude_max_20x"), None);
         assert_eq!(tier_multiplier("x"), None);
     }
 

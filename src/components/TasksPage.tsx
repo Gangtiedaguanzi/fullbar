@@ -1,11 +1,12 @@
 import { demoParams } from "../lib/params";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { SourceId, TaskRow, TasksData, Tok } from "../types";
-import { PLATFORM_NAME, tokTotal } from "../lib/view";
-import { fMD, fTime, fUsd, parseDay, tokStr } from "../lib/format";
+import { tokTotal } from "../lib/view";
+import { PLATFORM_NAME, SOURCES } from "../lib/platforms";
+import { fMD, fTime, fUsd, parseDay } from "../lib/format";
 import { useIndicator } from "./Motion";
 import { PlatformIcon } from "./PlatformIcon";
-import { EmptyIcon, TokNum, useClipTip } from "./PlatformPage";
+import { breakdown as tokTip, EmptyIcon, TokNum, useClipTip } from "./PlatformPage";
 
 // 任务页：按任务（Codex 线程、Claude 会话、Antigravity 对话、DeepSeek 会话）× 模型看 token 和估算成本。
 // 任务名只用元数据：项目文件夹名 + 开始时间 + 会话 id 短码；不读标题和正文。
@@ -14,7 +15,6 @@ import { EmptyIcon, TokNum, useClipTip } from "./PlatformPage";
 export type TaskFilter = SourceId | "all";
 type Sort = "recent" | "cost";
 
-const SOURCES: SourceId[] = ["codex", "claude", "agy", "ds"];
 const PAGE = 40;
 
 interface Sum { tok: Tok; cost: number; unpriced: number }
@@ -29,12 +29,21 @@ function sumOf(t: TaskRow): Sum {
 const costText = (s: Sum, narrow = false) =>
   s.unpriced > 0 && s.cost === 0 ? "未知" : narrow && s.cost >= 10_000 ? "$" + Math.round(s.cost).toLocaleString("en-US") : fUsd(s.cost);
 const partialTip = "有的模型还没有公开价格，那部分记为未知，不当 0";
-const tokTip = (t: Tok) => `合计 ${tokStr(tokTotal(t))} token\n缓存读取 ${tokStr(t.cr)}\n未缓存输入 ${tokStr(t.inp + t.cw)}\n输出（含推理）${tokStr(t.out)}`;
 const when = (ms: number) => `${fMD(new Date(ms))} ${fTime(new Date(ms))}`;
 /** 短码取末尾 8 位：Codex 的线程 id 是按时间生成的，开头几位同一时段都一样 */
 const shortId = (id: string) => id.replace(/[^0-9a-z]/gi, "").slice(-8) || id.slice(-8);
 
 interface Item { t: TaskRow; s: Sum }
+
+// 供应商跨客户端，查询某个模型时不能把同一任务里其他模型的用量也算上。
+export function matchTask(t: TaskRow, needle: string): TaskRow | null {
+  if (!needle) return t;
+  const family = /^(智谱|智谱ai|智谱 glm|glm|zhipu|z\.ai)$/.test(needle) ? /(?:^|[^a-z])glm(?:$|[^a-z])/i
+    : /^mini[ -]?max$/.test(needle) ? /(?:^|[^a-z])mini[ -]?max(?:$|[^a-z])/i : null;
+  if (!family && [t.project, PLATFORM_NAME[t.platform], t.id].some(x => x.toLowerCase().includes(needle))) return t;
+  const models = t.models.filter(m => family ? family.test(m.model) : m.model.toLowerCase().includes(needle));
+  return models.length ? { ...t, models } : null;
+}
 
 /** 一行任务。memo：点"再显示"、展开某一行时，其余几百行不重画（之前越点越卡） */
 const TaskLine = memo(function TaskLine({ it, max, showIcon, open, onToggle }: { it: Item; max: number; showIcon: boolean; open: boolean; onToggle: (key: string) => void }) {
@@ -93,16 +102,22 @@ export function TasksPage({ data, filter, onFilter, reading = [], progress = {},
   const [q, setQ] = useState("");
   const fseg = useRef<HTMLDivElement>(null);
   const sseg = useRef<HTMLDivElement>(null);
+  const srcKey = sources.join();
+  if (filter !== "all" && !sources.includes(filter)) filter = "all";
   useIndicator(fseg, filter, sources.length);
   useIndicator(sseg, sort);
 
   const items = useMemo<Item[]>(() => {
     const needle = q.trim().toLowerCase();
-    const hit = (t: TaskRow) => !needle || [t.project, PLATFORM_NAME[t.platform], t.id, ...t.models.map(m => m.model)].join(" ").toLowerCase().includes(needle);
-    const list = (data?.tasks ?? []).filter(t => (filter === "all" || t.platform === filter) && hit(t)).map(t => ({ t, s: sumOf(t) }));
+    const list: Item[] = [];
+    for (const task of data?.tasks ?? []) {
+      if (!sources.includes(task.platform) || (filter !== "all" && task.platform !== filter)) continue;
+      const t = matchTask(task, needle);
+      if (t) list.push({ t, s: sumOf(t) });
+    }
     list.sort(sort === "recent" ? (a, b) => b.t.firstMs - a.t.firstMs || b.t.lastMs - a.t.lastMs : (a, b) => b.s.cost - a.s.cost || tokTotal(b.s.tok) - tokTotal(a.s.tok));
     return list;
-  }, [data, filter, sort, q]);
+  }, [data, filter, sort, q, srcKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const total = useMemo(() => items.reduce<Sum>((a, it) => ({ tok: addTok(a.tok, it.s.tok), cost: a.cost + it.s.cost, unpriced: a.unpriced + it.s.unpriced }), { tok: ZERO, cost: 0, unpriced: 0 }), [items]);
   const max = useMemo(() => Math.max(0, ...items.map(it => it.s.cost)), [items]);
   useEffect(() => {
@@ -141,7 +156,7 @@ export function TasksPage({ data, filter, onFilter, reading = [], progress = {},
           </div>
         )}
         <input className="t-search" type="search" placeholder="搜索" value={q} spellCheck={false} aria-label="搜索任务"
-          data-tip="按项目名、模型名或会话 id 找" onChange={e => { setQ(e.target.value); setOpen(null); setShown(PAGE); }} onKeyDown={e => { if (e.key === "Escape" && q) { e.stopPropagation(); setQ(""); } }} />
+          data-tip={"按项目、模型或会话 id 找\n搜智谱或 MiniMax 只计匹配模型"} onChange={e => { setQ(e.target.value); setOpen(null); setShown(PAGE); }} onKeyDown={e => { if (e.key === "Escape" && q) { e.stopPropagation(); setQ(""); } }} />
         <div className="seg" ref={sseg} role="group" aria-label="排序">
           <span className="ind" />
           <button aria-pressed={sort === "recent"} onClick={() => pickSort("recent")} data-tip="按开始时间">最近</button>
@@ -151,7 +166,7 @@ export function TasksPage({ data, filter, onFilter, reading = [], progress = {},
       <div className="stats tasks-stats">
         <div className="stat" data-tip={sinceTip}><span className="k">任务</span><span className="v num">{pending ? "—" : items.length.toLocaleString("en-US")}</span></div>
         <div className="stat" data-tip={tokTip(total.tok)}><span className="k">token</span><span className="v num">{pending ? "—" : <TokNum t={total.tok} />}</span></div>
-        <div className="stat" data-tip={["按公开 API 价格折算，不是账单", total.unpriced > 0 ? partialTip : null].filter(Boolean).join("\n")}><span className="k">成本估算</span><span className="v num">{pending ? "—" : costText(total)}</span></div>
+        <div className="stat" data-tip={[inScope.includes("grok") ? "按各平台用量估算，Grok Build 采用本机报告值" : "按公开 API 价格折算，不是账单", total.unpriced > 0 ? partialTip : null].filter(Boolean).join("\n")}><span className="k">成本估算</span><span className="v num">{pending ? "—" : costText(total)}</span></div>
       </div>
       <div className="rule c" />
       {items.length === 0 ? (

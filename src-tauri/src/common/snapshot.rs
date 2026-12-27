@@ -47,14 +47,14 @@ pub struct Balance {
     pub topped_up: Option<f64>,
 }
 
-/// 额度来源的状态：ok | loading | login | expired | not-running | no-key | error
+/// 额度来源的状态：ok | loading | waiting | login | expired | not-running | no-key | error | unsupported | off
 pub type QuotaState = &'static str;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlatformSnapshot {
     pub platform: &'static str,
-    /// starting | scanning | ready | missing
+    /// starting | scanning | ready | partial | missing
     pub status: String,
     pub home_label: String,
     pub progress: Option<[usize; 2]>,

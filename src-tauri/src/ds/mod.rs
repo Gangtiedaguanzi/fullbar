@@ -154,9 +154,7 @@ pub struct DsSource {
 impl DsSource {
     pub fn new(ledger_path: PathBuf) -> Self {
         let l = DayLedger::load(&ledger_path);
-        let key_source = balance::key_source();
-        let quota_state = if key_source.is_none() { "no-key" } else if l.quota.as_ref().is_some_and(|q| q.balance.is_some()) { "ok" } else { "loading" };
-        Self { home: home(), l, path: ledger_path, th: Throttle::new(20.0), quota_state, key_source }
+        Self { home: home(), l, path: ledger_path, th: Throttle::new(20.0), quota_state: "no-key", key_source: None }
     }
 
     #[cfg(test)]
@@ -264,6 +262,12 @@ impl Source for DsSource {
         "ds"
     }
 
+    fn quota_enabled_at_start(&mut self) {
+        self.key_source = balance::key_source();
+        self.quota_state = if self.key_source.is_none() { "no-key" }
+            else if self.l.quota.as_ref().is_some_and(|q| q.balance.is_some()) { "ok" } else { "loading" };
+    }
+
     fn scan(&mut self, now: i64, _emit: &mut dyn FnMut(PlatformSnapshot)) -> ScanOutcome {
         let mut files = self.home.as_deref().map(list_files).unwrap_or_default();
         if files.is_empty() {
@@ -362,6 +366,34 @@ mod tests {
             writeln!(enc, "{l}").unwrap();
         }
         enc.finish().unwrap();
+    }
+
+    #[test]
+    fn hidden_usage_survives_reload_and_revocation_stops_scanning() {
+        use crate::common::consent::Consent;
+        let dir = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut settings = crate::Settings::default();
+        settings.confirm(Consent::welcome_defaults(), &["ds".into()], |_| true);
+        let mut source = DsSource::with_home(dir.path().to_owned());
+        source.path = dir.path().join("synthetic-ledger.json");
+        for (session, visible, expected) in [("first", true, 1), ("hidden", false, 2), ("revoked", true, 2)] {
+            settings.set_visible("ds", visible).unwrap();
+            if session == "revoked" {
+                settings.change_permission("ds", &Consent::default()).unwrap();
+            }
+            let file = dir.path().join(format!("sessions/demo/{session}/session.v4.jsonl.zstd"));
+            write_zst(&file, &[usage_line(now - 100, session, "deepseek-flash", 10, 0, 5)]);
+            let out = source.scan_if_allowed(settings.consent.as_ref().unwrap(), now, &mut |_| {});
+            assert_eq!(out.changed, session != "revoked");
+            if out.changed {
+                source.save();
+            }
+            source.l = DayLedger::load(&source.path);
+            assert_eq!(source.l.tasks.len(), expected);
+        }
+        assert_eq!(source.l.tasks["hidden"].total(), 15);
+        assert!(!source.l.tasks.contains_key("revoked"));
     }
 
     #[test]

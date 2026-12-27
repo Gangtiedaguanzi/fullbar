@@ -31,6 +31,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -48,6 +50,9 @@ jobs:
           key: ${{ matrix.label }}
 
       - run: npm ci
+      - name: Match the release tag to the app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node -e "require('node:assert/strict').equal(process.env.GITHUB_REF_NAME, 'v' + require('./src-tauri/tauri.conf.json').version)"
       - run: npm test
       - run: cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
 
@@ -73,10 +78,50 @@ jobs:
           tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
           releaseName: FullBar ${{ github.ref_name }}
           releaseBody: |
-            **Windows**：下载 `.exe` 安装程序，双击安装。安装包还没有签名：Edge 下载时如果提示"通常不会下载"，在下载列表里点"… → 保留"；运行时如果弹出"Windows 已保护你的电脑"，点"更多信息 → 仍要运行"。
-            **macOS**：下载 `.dmg`，把 FullBar 拖进"应用程序"。安装包还没有苹果开发者签名：打开 dmg 之前在终端运行 `xattr -d com.apple.quarantine ~/Downloads/FullBar_*_universal.dmg` 就不会被拦；已经被拦下（提示无法验证）的话，点"完成"（不要点"移到废纸篓"），再到"系统设置 → 隐私与安全性"最下面点"仍要打开"。
+            **满格 FullBar · 你的 AI 电量条**
+            Windows 下载 x64 安装程序，Mac 下载通用 DMG 并拖到「应用程序」。
+            安装包暂无操作系统发布者签名。请确认下载来源。应用内更新会单独校验更新签名。
+            [安装与更新](https://github.com/Gangtiedaguanzi/fullbar#安装) · [English](https://github.com/Gangtiedaguanzi/fullbar/blob/main/README.en.md#install)
           releaseDraft: true
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
           uploadWorkflowArtifacts: true
           args: ${{ matrix.args }} ${{ steps.sign.outputs.extra }}
+
+      - name: Verify the Windows installation on the disposable runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $setup = @(Get-ChildItem src-tauri/target/release/bundle/nsis -File -Filter '*-setup.exe')
+          if ($setup.Count -ne 1) { throw 'Expected one NSIS installer' }
+          $install = Start-Process -FilePath $setup[0].FullName -ArgumentList '/S' -WindowStyle Hidden -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw "NSIS exit code $($install.ExitCode)" }
+          $exe = Get-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'FullBar\usage-cockpit.exe')
+          if ($exe.VersionInfo.ProductVersion -notlike "$version*") { throw 'Installed version mismatch' }
+          Write-Host "Installed FullBar $version"
+          Get-FileHash -LiteralPath $setup[0].FullName | Select-Object -ExpandProperty Hash
+
+      - name: Verify the macOS disk image and installed universal app
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          images=(src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          mount="$RUNNER_TEMP/fullbar-image"
+          mkdir -p "$mount"
+          hdiutil verify "${images[0]}"
+          hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mount" "${images[0]}"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$RUNNER_TEMP/FullBar.app"
+          ditto "$mount/FullBar.app" "$app"
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+          test "$version" = "$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          lipo "$app/Contents/MacOS/$binary" -verify_arch arm64 x86_64
+          codesign --verify --deep --verbose=2 "$app"
+          echo "Installed universal FullBar $version"
+          shasum -a 256 "${images[0]}"

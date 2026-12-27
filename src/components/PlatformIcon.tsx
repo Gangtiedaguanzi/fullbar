@@ -1,15 +1,12 @@
 // 平台图标：苹果"设置"风格的小方块，品牌底色 + 白色标志（标志是各公司的商标，只用来标识服务）。
-import codex from "../assets/logos/codex.svg";
-import claude from "../assets/logos/claude.svg";
-import antigravity from "../assets/logos/antigravity.svg";
-import deepseek from "../assets/logos/deepseek-mask.png";
+import { PLATFORMS } from "../lib/platforms";
 import type { PlatformId } from "../types";
 
-const GLYPH: Record<PlatformId, string | null> = { overview: null, codex, claude, agy: antigravity, ds: deepseek };
+const icons = import.meta.glob<string>("../assets/logos/*.{svg,png}", { eager: true, import: "default", query: "?inline" });
 
 /** 任务页（tasks）用列表图标，和总览一样是中性灰底 */
 export function PlatformIcon({ id, size = 18 }: { id: PlatformId | "tasks"; size?: number }) {
-  const src = id === "tasks" ? null : GLYPH[id];
+  const src = id === "tasks" || id === "overview" ? null : icons[`../assets/logos/${PLATFORMS[id].icon}`];
   return (
     <span className={`pi pi-${id}`} style={{ width: size, height: size }} aria-hidden="true">
       {src ? (

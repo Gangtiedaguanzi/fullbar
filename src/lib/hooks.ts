@@ -1,4 +1,5 @@
 import { demoParams } from "./params";
+import { EMPTY_SNAPSHOTS } from "./platforms";
 import { useEffect, useRef, useState } from "react";
 import type { Setup, Snapshots, SourceId, UiState } from "../types";
 import { type Backdrop, getBackdrop, getSetup, onSetup, getCapsulePlatform, getSnapshots, getUiState, onBackdrop, onCapsulePlatform, onPanelAnim, onSnapshot, onUiState, setCapsulePlatform } from "./bridge";
@@ -57,14 +58,20 @@ export function usePanelPhase(): [PanelPhase, boolean, number | null] {
     let alive = true;
     let off: (() => void) | undefined;
     // 先渲染一帧"收起"，下一帧再切到"展开"，过渡才会播
-    const open = () => requestAnimationFrame(() => requestAnimationFrame(() => alive && setPhase("open")));
+    let frame = 0;
+    let updated = false;
+    const open = () => {
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { if (alive) setPhase("open"); }); });
+    };
     getUiStateRetry().then(s => {
-      if (!alive) return;
+      if (!alive || updated) return;
       setAbove(s.panelAbove);
       if (s.panelVisible) open();
     }).catch(() => {});
     onPanelAnim((isOpen, ab, an) => {
       if (!alive) return;
+      updated = true;
+      cancelAnimationFrame(frame);
       if (isOpen) {
         if (ab != null) setAbove(ab);
         if (an != null) setAnchor(an);
@@ -75,7 +82,7 @@ export function usePanelPhase(): [PanelPhase, boolean, number | null] {
         setPhase("closing");
       }
     }).then(f => (alive ? (off = f) : f()));
-    return () => { alive = false; off?.(); };
+    return () => { alive = false; cancelAnimationFrame(frame); off?.(); };
   }, []);
   return [phase, above, anchor];
 }
@@ -86,7 +93,7 @@ export function useSnapshots(): Snapshots | null {
     let alive = true;
     let off: (() => void) | undefined;
     getSnapshots().then(s => alive && setSnaps(s)).catch(() => {});
-    onSnapshot((id, s) => alive && setSnaps(prev => ({ ...(prev ?? { codex: null, claude: null, agy: null, ds: null }), [id]: s })))
+    onSnapshot((id, s) => alive && setSnaps(prev => ({ ...(prev ?? EMPTY_SNAPSHOTS), [id]: s })))
       .then(f => (alive ? (off = f) : f()));
     return () => { alive = false; off?.(); };
   }, []);
@@ -106,8 +113,13 @@ export function useUiState(): [UiState | null, (u: UiState) => void] {
   useEffect(() => {
     let alive = true;
     let off: (() => void) | undefined;
-    getUiStateRetry().then(s => alive && setUi(s)).catch(() => {});
-    onUiState(s => alive && setUi(s)).then(f => (alive ? (off = f) : f()));
+    // 先订阅再拿初值。读取期间到达的事件优先，防止旧初值覆盖刚隐藏的平台。
+    let updated = false;
+    onUiState(s => { if (alive) { updated = true; setUi(s); } }).then(f => {
+      if (!alive) return f();
+      off = f;
+      getUiStateRetry().then(s => { if (alive && !updated) setUi(s); }).catch(() => {});
+    });
     return () => { alive = false; off?.(); };
   }, []);
   return [ui, setUi];
@@ -151,11 +163,18 @@ export function useSetup(): Setup | null {
   useEffect(() => {
     let alive = true;
     let off: (() => void) | undefined;
+    let updated = false;
     const get = (tries: number): void => {
-      getSetup().then(s => alive && setSetup(s)).catch(() => { if (alive && tries > 1) window.setTimeout(() => get(tries - 1), 1000); });
+      if (!alive || updated) return;
+      getSetup().then(s => { if (alive && !updated) setSetup(s); }).catch(() => {
+        if (alive && tries > 1) window.setTimeout(() => get(tries - 1), 1000);
+      });
     };
-    get(10);
-    onSetup(s => alive && setSetup(s)).then(f => (alive ? (off = f) : f()));
+    onSetup(s => { if (alive) { updated = true; setSetup(s); } }).then(f => {
+      if (!alive) return f();
+      off = f;
+      get(10);
+    });
     return () => { alive = false; off?.(); };
   }, []);
   return setup;

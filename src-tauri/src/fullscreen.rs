@@ -1,14 +1,14 @@
-//! Mac：胶囊所在的那块屏上有没有程序全屏（看视频、玩游戏、演示），有就藏胶囊（`lib.rs::follow_fullscreen`）。
+//! Mac：胶囊或独立面板所在的那块屏上有没有程序全屏（看视频、玩游戏、演示），有就收起面板并隐藏可见的胶囊（`lib.rs::follow_fullscreen`）。
 //!
 //! 和 Windows 的判断对齐（前台窗口盖满它所在的显示器）：**前台程序**（`NSWorkspace.frontmostApplication`，
-//! 不是本程序）在胶囊那块屏上有窗口盖满整块屏，就算全屏。
+//! 不是本程序）在目标窗口那块屏上有窗口盖满整块屏，就算全屏。
 //! - 窗口列表用 `CGWindowListCopyWindowInfo`，只取位置大小、层级、透明度、所属进程，不取标题，
 //!   不需要屏幕录制权限。本程序自己的窗口（胶囊、面板、菜单栏图标）按进程号排除。
 //! - 系统全屏（绿色按钮）的程序在单独的桌面空间里，窗口铺满整块屏。带刘海的屏上全屏窗口从刘海下面开始，
 //!   顶上空出一条和菜单栏一样高的边，只看位置分不清它和"铺满"（Dock 自动隐藏时最大化的普通窗口）。
 //!   所以普通层级的窗口（在菜单栏下面）盖满了，还要满足任一条才算：前台程序的显示选项
 //!   （`currentSystemPresentationOptions`，系统给的是当前活跃程序的选项）里有"全屏 / 隐藏菜单栏"，
-//!   或者这块屏顶上现在没有菜单栏（全屏空间里菜单栏是收起的）。层级在菜单栏之上、整块盖住的
+//!   或这块屏顶上没有菜单栏，或跨桌面显示的目标窗口不在该前台窗口所在的活跃空间。层级在菜单栏之上、整块盖住的
 //!   （游戏、演示的无边框全屏）直接算。
 //! - 平时每秒只查一次窗口列表；只有确实有盖满的窗口时，才到主线程问一次前台程序（AppKit 只在主线程调）。
 //! - 胶囊"所有桌面可见"，但系统全屏空间里多半不显示它；判断不依赖胶囊在不在屏上，藏了也能照常判断何时退出全屏。
@@ -81,20 +81,24 @@ pub fn menu_bar_on(d: Frame, wins: &[Win]) -> bool {
 }
 
 /// 前台程序（进程号 front，显示选项 opts）有候选窗口，并且：它处于全屏 / 隐藏了菜单栏，或屏顶没有菜单栏（menu_bar = false），
-/// 或者那个窗口在菜单栏之上、整块盖住
-pub fn decide(cands: &[(i32, i32, Cover)], front: i32, opts: usize, menu_bar: bool, own_pid: i32) -> bool {
+/// 或者那个窗口在菜单栏之上、整块盖住。仅刘海顶边候选可额外参考目标窗口的 Space 状态。
+pub fn decide(cands: &[(i32, i32, Cover)], front: i32, opts: usize, menu_bar: bool, own_pid: i32, on_space: Option<bool>) -> bool {
     if front <= 0 || front == own_pid {
         return false;
     }
     let bar_gone = opts & (FULL_SCREEN | AUTO_HIDE_MENU_BAR | HIDE_MENU_BAR) != 0 || !menu_bar;
-    cands.iter().any(|&(pid, layer, c)| pid == front && (bar_gone || (c == Cover::Full && layer > MENU_BAR_LAYER)))
+    cands.iter().any(|&(pid, layer, c)| {
+        pid == front && (bar_gone
+            || (c == Cover::Full && layer > MENU_BAR_LAYER)
+            || (c == Cover::BelowTop && layer == 0 && on_space == Some(false)))
+    })
 }
 
-/// 胶囊所在的屏上有没有程序全屏。主线程一时没空回话（问不到前台程序）时为 None，调用方维持原状
+/// 目标窗口所在的屏上有没有程序全屏。主线程一时没空回话（问不到前台程序）时为 None，调用方维持原状
 #[cfg(target_os = "macos")]
-pub fn capsule_on_fullscreen(cap: &tauri::WebviewWindow) -> Option<bool> {
+pub fn window_on_fullscreen(anchor: &tauri::WebviewWindow) -> Option<bool> {
     // outer_position / outer_size 是屏幕坐标（点）乘以窗口的缩放比例，除回去就是点
-    let (Ok(p), Ok(s), Ok(scale)) = (cap.outer_position(), cap.outer_size(), cap.scale_factor()) else { return Some(false) };
+    let (Ok(p), Ok(s), Ok(scale)) = (anchor.outer_position(), anchor.outer_size(), anchor.scale_factor()) else { return Some(false) };
     if scale <= 0.0 {
         return Some(false);
     }
@@ -106,16 +110,36 @@ pub fn capsule_on_fullscreen(cap: &tauri::WebviewWindow) -> Option<bool> {
     if cands.is_empty() {
         return Some(false);
     }
-    let (front, opts) = front_app(cap)?;
-    Some(decide(&cands, front, opts, menu_bar_on(d, &wins), own))
+    let (front, opts, on_space) = front_app(anchor)?;
+    let menu = menu_bar_on(d, &wins);
+    let full = decide(&cands, front, opts, menu, own, on_space);
+    #[cfg(debug_assertions)]
+    {
+        use tauri::Manager;
+        if super::native_demo(anchor.app_handle()) {
+            let cover = cands.iter().find(|c| c.0 == front).map(|c| (c.1, c.2));
+            super::qa_panel_log(anchor.app_handle(), format_args!(
+                "fullscreen-check target={} cover={cover:?} menu={menu} options={opts} on-space={on_space:?} full={full}", anchor.label()));
+        }
+    }
+    Some(full)
 }
 
 /// 前台程序的进程号和当前的显示选项（到主线程取，最多等 500ms）
 #[cfg(target_os = "macos")]
-fn front_app(cap: &tauri::WebviewWindow) -> Option<(i32, usize)> {
+fn front_app(anchor: &tauri::WebviewWindow) -> Option<(i32, usize, Option<bool>)> {
     let (tx, rx) = std::sync::mpsc::channel();
-    cap.run_on_main_thread(move || {
-        let _ = tx.send(unsafe { mac::front_app() });
+    let window = anchor.clone();
+    anchor.run_on_main_thread(move || {
+        let app = unsafe { mac::front_app() };
+        let on_space = window.ns_window().ok().and_then(|ptr| {
+            use objc2::runtime::{AnyObject, Bool};
+            let win = ptr as *mut AnyObject;
+            if win.is_null() { return None; }
+            let active: Bool = unsafe { objc2::msg_send![win, isOnActiveSpace] };
+            Some(active.as_bool())
+        });
+        let _ = tx.send(app.map(|(pid, opts)| (pid, opts, on_space)));
     })
     .ok()?;
     rx.recv_timeout(std::time::Duration::from_millis(500)).ok().flatten()
@@ -326,13 +350,13 @@ mod tests {
         // 不带刘海的屏上系统全屏：整块盖住，菜单栏收起
         let wins = [win(VIDEO, 0, BUILTIN)];
         let c = candidates(BUILTIN, &wins, OWN);
-        assert!(decide(&c, VIDEO, 0, menu_bar_on(BUILTIN, &wins), OWN));
-        assert!(decide(&c, VIDEO, FULL_SCREEN, true, OWN));
+        assert!(decide(&c, VIDEO, 0, menu_bar_on(BUILTIN, &wins), OWN, None));
+        assert!(decide(&c, VIDEO, FULL_SCREEN, true, OWN, None));
         // 盖满的程序不在前台（比如屏幕变暗、调色类工具的全屏透明层）：不算
-        assert!(!decide(&c, EDITOR, FULL_SCREEN, false, OWN));
+        assert!(!decide(&c, EDITOR, FULL_SCREEN, false, OWN, None));
         // 前台是本程序（点了胶囊、面板）：不算
-        assert!(!decide(&c, OWN, FULL_SCREEN, false, OWN));
-        assert!(!decide(&c, 0, FULL_SCREEN, false, OWN));
+        assert!(!decide(&c, OWN, FULL_SCREEN, false, OWN, None));
+        assert!(!decide(&c, 0, FULL_SCREEN, false, OWN, None));
     }
 
     #[test]
@@ -340,13 +364,13 @@ mod tests {
         // 游戏、演示：层级在菜单栏之上，整块盖住，菜单栏还"在"（被盖在下面），也没有设显示选项
         let wins = [menu_bar(BUILTIN), win(VIDEO, 1000, BUILTIN)];
         let c = candidates(BUILTIN, &wins, OWN);
-        assert!(decide(&c, VIDEO, 0, menu_bar_on(BUILTIN, &wins), OWN));
+        assert!(decide(&c, VIDEO, 0, menu_bar_on(BUILTIN, &wins), OWN, None));
         // 普通层级、比屏还大但菜单栏压在上面：不算全屏
         let wins = [menu_bar(BUILTIN), win(EDITOR, 0, (-10.0, -10.0, 1600.0, 1000.0))];
         let c = candidates(BUILTIN, &wins, OWN);
-        assert!(!decide(&c, EDITOR, 0, menu_bar_on(BUILTIN, &wins), OWN));
+        assert!(!decide(&c, EDITOR, 0, menu_bar_on(BUILTIN, &wins), OWN, None));
         // 隐藏了菜单栏的普通层级无边框全屏
-        assert!(decide(&c, EDITOR, HIDE_MENU_BAR, true, OWN));
+        assert!(decide(&c, EDITOR, HIDE_MENU_BAR, true, OWN, None));
     }
 
     #[test]
@@ -355,15 +379,29 @@ mod tests {
         // 系统全屏空间：菜单栏收起
         let in_space = [win(VIDEO, 0, fs)];
         let c = candidates(BUILTIN, &in_space, OWN);
-        assert!(decide(&c, VIDEO, 0, menu_bar_on(BUILTIN, &in_space), OWN));
+        assert!(decide(&c, VIDEO, 0, menu_bar_on(BUILTIN, &in_space), OWN, None));
         // 鼠标移到顶上把菜单栏叫出来时，前台程序的显示选项里还有"全屏"：仍然算
         let revealed = [menu_bar(BUILTIN), win(VIDEO, 0, fs)];
         let c = candidates(BUILTIN, &revealed, OWN);
-        assert!(decide(&c, VIDEO, FULL_SCREEN | AUTO_HIDE_MENU_BAR, menu_bar_on(BUILTIN, &revealed), OWN));
+        assert!(decide(&c, VIDEO, FULL_SCREEN | AUTO_HIDE_MENU_BAR, menu_bar_on(BUILTIN, &revealed), OWN, None));
         // Dock 自动隐藏时最大化的普通窗口：位置一样，但菜单栏在、没有全屏选项，不算
         let filled = [menu_bar(BUILTIN), win(EDITOR, 0, fs)];
         let c = candidates(BUILTIN, &filled, OWN);
-        assert!(!decide(&c, EDITOR, 0, menu_bar_on(BUILTIN, &filled), OWN));
+        assert!(!decide(&c, EDITOR, 0, menu_bar_on(BUILTIN, &filled), OWN, None));
+    }
+
+    #[test]
+    fn notch_space_excludes_capsule_even_with_menu_visible() {
+        let screen = (0., 0., 1470., 956.);
+        let native = win(VIDEO, 0, (0., 33., 1470., 923.));
+        let c = candidates(screen, &[native], OWN);
+        assert_eq!(c, [(VIDEO, 0, Cover::BelowTop)]);
+        // 只知道几何形状不够。普通最大化、查不到 Space、其他前台程序都不能触发。
+        assert!(!decide(&c, VIDEO, 0, true, OWN, Some(true)));
+        assert!(!decide(&c, VIDEO, 0, true, OWN, None));
+        assert!(!decide(&c, EDITOR, 0, true, OWN, Some(false)));
+        assert!(!decide(&[], VIDEO, 0, true, OWN, Some(false)));
+        assert!(decide(&c, VIDEO, 0, true, OWN, Some(false)));
     }
 
     #[test]
@@ -372,7 +410,7 @@ mod tests {
         let wins = [menu_bar(BUILTIN), win(VIDEO, 0, EXTERNAL)];
         assert!(candidates(BUILTIN, &wins, OWN).is_empty());
         let c = candidates(EXTERNAL, &wins, OWN);
-        assert!(decide(&c, VIDEO, FULL_SCREEN, menu_bar_on(EXTERNAL, &wins), OWN));
+        assert!(decide(&c, VIDEO, FULL_SCREEN, menu_bar_on(EXTERNAL, &wins), OWN, None));
     }
 
     #[test]

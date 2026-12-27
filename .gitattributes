@@ -7,3 +7,11 @@
 *.icns binary
 *.exe binary
 *.zip binary
+
+# 只属于私有开发仓库的东西：做公开快照（git archive）时自动排除
+CLAUDE.md export-ignore
+AGENTS.md export-ignore
+.claude export-ignore
+preview export-ignore
+internal export-ignore
+.agents export-ignore

@@ -1,7 +1,7 @@
 //! FullBar（原名 Usage Cockpit）：屏幕边的悬浮胶囊 + 毛玻璃面板。
 //! 两个窗口：capsule（常驻，显示当前平台的周额度）和 panel（点胶囊开合）。
 //! App 运行时只写自己的数据目录（设置、各平台账本），不改别的程序的配置。
-//! 联网只走三个已授权的接口（Anthropic 额度、DeepSeek 余额、Antigravity 本机服务），都在打开面板时按需请求。
+//! 仅按授权请求额度和余额。中国区个人订阅由用户单独手动查询。
 
 mod agy;
 mod backdrop;
@@ -10,13 +10,18 @@ mod codex;
 mod common;
 mod ds;
 mod devdump;
+mod desktop;
+mod grok;
+mod workbuddy;
 // Mac 的全屏判断；纯计算部分各平台都跑测试
 #[cfg(any(target_os = "macos", test))]
 mod fullscreen;
 mod placement;
+mod platforms;
+mod plans;
 mod winfx;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -64,6 +69,11 @@ struct Settings {
     capsule_mon: Option<String>,
     folded: bool,
     pinned: Option<bool>,
+    #[serde(default)]
+    desktop: desktop::Desktop,
+    /// 只在本次运行中标识计时设置，不进配置文件。
+    #[serde(skip)]
+    idle_revision: u64,
     /// Claude 令牌过期时在后台跑一次 `claude --init-only` 让它自己续期
     /// （老用户默认关，12-05 用户定；M4 起新用户在欢迎页点"开始使用"时打开）
     #[serde(default)]
@@ -71,8 +81,16 @@ struct Settings {
     /// 授权（见 common/consent.rs）；None = 还没在欢迎页点"开始使用"
     #[serde(default)]
     consent: Option<Consent>,
-    /// 设置文件的版本：M4 起写 4。M4 之前的设置文件没有这个字段（= 0），据此认出"升级上来的老用户"；
-    /// 新用户没点"开始使用"就退出时设置文件也可能已经写过（胶囊位置），版本是 4，下次照样显示欢迎页
+    /// 只影响展示，不参与读取或额度查询。
+    #[serde(default)]
+    hidden_platforms: BTreeSet<String>,
+    /// 确认过的工具，包括明确拒绝。未安装时欢迎页的预选值不代表授权。
+    #[serde(default)]
+    reviewed_platforms: BTreeSet<String>,
+    /// 只查余额、没装 Harness 的用户，不能顺带授权日后安装的 Harness。
+    #[serde(default)]
+    standalone_ds_balance: bool,
+    /// M4 起写 4，0.2.0 起写 5。未完成欢迎页的用户即使写过偏好也仍须确认。
     #[serde(default)]
     schema: u32,
     /// 外观：system（跟随系统）| dark | light。12-06 加；旧设置文件没有这个字段 = 跟随系统
@@ -89,7 +107,9 @@ fn appearance(v: &str) -> &'static str {
     }
 }
 
-const SETTINGS_SCHEMA: u32 = 4;
+const SETTINGS_SCHEMA: u32 = 5;
+// 只有 M4 之前的用户能沿用旧授权。以后提高 SETTINGS_SCHEMA 不能跳过未完成的欢迎页。
+const FIRST_CONSENT_SCHEMA: u32 = 4;
 
 /// 首次启动欢迎页和设置页要的东西
 #[derive(Clone, Serialize)]
@@ -100,6 +120,7 @@ struct Setup {
     /// 欢迎页的默认勾选
     defaults: Consent,
     tools: consent::Tools,
+    pending_platforms: Vec<&'static str>,
     autostart: bool,
     claude_renew: bool,
     /// Claude 一键连接的进度（idle | waiting | done | failed | no-cli）
@@ -118,12 +139,13 @@ struct UpdateState {
 }
 
 struct AppState {
-    /// codex / claude / agy / ds，各一个后台线程
+    /// 每个平台一个后台线程
     services: Vec<Arc<Service>>,
     settings: Mutex<Settings>,
     settings_path: PathBuf,
     material: String,
     last_settings_save: Mutex<Option<Instant>>,
+    save_failed: AtomicBool,
     /// 面板的逻辑开合（收回动画期间窗口还可见，但已算"关"）
     panel_open: AtomicBool,
     /// 面板在胶囊上方（屏幕下沿放不下时）：动画从下往上长
@@ -138,6 +160,8 @@ struct AppState {
     capsule_moved: Mutex<Option<Instant>>,
     /// 胶囊中心在面板里的横向位置（CSS 像素，f64 的位）
     panel_anchor: AtomicU64,
+    tray_point: Mutex<Option<(f64, f64)>>,
+    menu: Mutex<MenuSelection>,
     /// Claude 一键连接（后台 `claude auth login`）
     connector: Arc<claude::connect::Connector>,
     /// 开发版和测试版不真的写开机启动项（只记在内存里），见 autostart_dry()
@@ -151,37 +175,48 @@ impl AppState {
     }
     fn refresh_all(&self) {
         for s in &self.services {
-            s.refresh();
+            s.refresh(false);
         }
     }
     fn pinned(&self) -> bool {
         self.settings.lock().ok().and_then(|s| s.pinned).unwrap_or(true)
+    }
+    fn desktop(&self) -> desktop::Desktop {
+        self.settings.lock().map(|s| s.desktop).unwrap_or_default()
     }
     fn folded(&self) -> bool {
         self.settings.lock().map(|s| s.folded).unwrap_or(false)
     }
     fn save_settings(&self) {
         let Ok(s) = self.settings.lock() else { return };
-        if let Some(dir) = self.settings_path.parent() {
-            let _ = fs::create_dir_all(dir);
-        }
-        let tmp = self.settings_path.with_extension("json.tmp");
-        if let Ok(data) = serde_json::to_vec_pretty(&*s) {
-            if fs::write(&tmp, data).is_ok() {
-                let _ = fs::rename(&tmp, &self.settings_path);
-            }
-        }
+        // 写入失败仍按本次选择执行（尤其是撤回授权），并明确提示重启后可能失效。
+        let result = write_settings(&self.settings_path, &s);
+        self.save_failed.store(result.is_err(), Ordering::SeqCst);
         if let Ok(mut t) = self.last_settings_save.lock() {
             *t = Some(Instant::now());
         }
     }
 }
 
+fn write_settings(path: &std::path::Path, s: &Settings) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
+    fs::rename(tmp, path)
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UiState {
     material: String,
+    save_failed: bool,
+    hidden_platforms: BTreeSet<String>,
     pinned: bool,
+    desktop: desktop::Desktop,
+    panel_generation: u64,
+    idle_revision: u64,
     folded: bool,
     panel_visible: bool,
     panel_above: bool,
@@ -202,9 +237,18 @@ struct PanelOpen {
 /// 启动很早时（setup 里 manage 之前）前端就可能来要界面状态：那时返回 None，不 panic
 fn try_ui_state(app: &AppHandle) -> Option<UiState> {
     let st = app.try_state::<AppState>()?;
+    let (hidden_platforms, desktop, idle_revision) = {
+        let s = st.settings.lock().ok()?;
+        (s.hidden_platforms.clone(), s.desktop, s.idle_revision)
+    };
     Some(UiState {
         material: st.material.clone(),
+        save_failed: st.save_failed.load(Ordering::SeqCst),
+        hidden_platforms,
         pinned: st.pinned(),
+        desktop,
+        idle_revision,
+        panel_generation: st.panel_gen.load(Ordering::SeqCst),
         folded: st.folded(),
         panel_visible: st.panel_open.load(Ordering::SeqCst),
         panel_above: st.panel_above.load(Ordering::SeqCst),
@@ -296,14 +340,48 @@ fn panel_side(pill_top: i32, pill_bottom: i32, gap: i32, ph: i32, area: (i32, i3
     (below, ph.min(room).max(min_h))
 }
 
+fn tray_position(app: &AppHandle, panel: &WebviewWindow) -> (placement::Rect, placement::Rect, f64) {
+    let click = app.state::<AppState>().tray_point.lock().ok().and_then(|p| *p);
+    let rect = app.tray_by_id("main").and_then(|t| t.rect().ok().flatten());
+    // Mac 的点击坐标来自 CoreGraphics（点），图标却是物理像素，不能套用胶囊的倍率。
+    let point = if UNIT_IS_POINT { click } else {
+        rect.as_ref().map(|r| {
+            let p = r.position.to_physical::<f64>(1.0);
+            let s = r.size.to_physical::<f64>(1.0);
+            (p.x + s.width / 2.0, p.y + s.height / 2.0)
+        }).or(click)
+    };
+    let monitor = point.and_then(|(x,y)| panel.monitor_from_point(x,y).ok().flatten())
+        .or_else(|| panel.current_monitor().ok().flatten())
+        .or_else(|| panel.primary_monitor().ok().flatten());
+    let area = monitor.as_ref().map(mon_area).unwrap_or((0,0,1920,1080));
+    let dpi = monitor.as_ref().map(|m| m.scale_factor()).unwrap_or(1.0);
+    let scale = unit_scale(dpi);
+    let icon = rect.and_then(|r| {
+        let p = r.position.to_physical::<f64>(dpi);
+        let s = r.size.to_physical::<f64>(dpi);
+        let k = if UNIT_IS_POINT { dpi } else { 1.0 };
+        let (x,y,w,h) = (p.x/k, p.y/k, s.width/k, s.height/k);
+        if w <= 0.0 || h <= 0.0 || (UNIT_IS_POINT && click.is_some_and(|(cx,cy)| cx < x-8.0 || cx > x+w+8.0 || cy < y-8.0 || cy > y+h+8.0)) { return None; }
+        Some((x.round() as i32,y.round() as i32,w.round() as i32,h.round() as i32))
+    }).or_else(|| click.map(|(x,y)| (x as i32,y as i32,1,1)))
+        .unwrap_or((area.0+area.2-24, if UNIT_IS_POINT {area.1} else {area.1+area.3}, 1,1));
+    (area, icon, scale)
+}
+
 fn place_panel(app: &AppHandle) -> tauri::Result<()> {
     let (Some(cap), Some(panel)) = (window(app, CAPSULE), window(app, PANEL)) else { return Ok(()) };
+    if !app.state::<AppState>().desktop().capsule_visible {
+        let (area, icon, scale) = tray_position(app, &panel);
+        let (rect, above, anchor) = desktop::tray_panel(area, icon, scale);
+        return position_panel(app, &panel, rect, above, anchor);
+    }
     let (cx, cy, cw, ch) = win_rect(&cap)?;
     let scale = unit_scale(cap.scale_factor()?);
     let (wx, wy, ww, wh) = work_area(&cap);
     let px = |v: f64| (v * scale).round() as i32;
-    let pw = px(PANEL_SIZE.0);
-    let ph = px(PANEL_SIZE.1).min(wh - px(24.0)).max(px(240.0));
+    let pw = px(PANEL_SIZE.0).min(ww - px(16.0)).max(1);
+    let ph = px(PANEL_SIZE.1).min(wh - px(24.0)).max(1);
     let margin = px(CAPSULE_MARGIN);
     let gap = px(8.0);
     let pill_center = cx + cw / 2;
@@ -313,25 +391,30 @@ fn place_panel(app: &AppHandle) -> tauri::Result<()> {
     let mut x = pill_center - pw / 2;
     let (below, ph) = panel_side(pill_top, pill_bottom, gap, ph, (wy, wh), px(8.0), px(240.0));
     let mut y = if below { pill_bottom + gap } else { pill_top - gap - ph };
-    x = x.clamp(wx + px(8.0), (wx + ww - pw - px(8.0)).max(wx));
-    y = y.clamp(wy + px(8.0), (wy + wh - ph - px(8.0)).max(wy));
+    let ph = ph.min(wh - 2 * gap).max(1);
+    x = x.clamp(wx + gap, (wx + ww - pw - gap).max(wx + gap));
+    y = y.clamp(wy + gap, (wy + wh - ph - gap).max(wy + gap));
+    position_panel(app, &panel, (x, y, pw, ph), !below, (pill_center - x) as f64 / scale)
+}
+
+fn position_panel(app: &AppHandle, panel: &WebviewWindow, (x, y, pw, ph): placement::Rect, above: bool, anchor: f64) -> tauri::Result<()> {
     // 先挪到目标显示器、再定大小、再放一次位置：跨缩放比例不同的显示器时，系统会按比例把窗口再缩放一次
     // （先定大小再挪，在 150% → 175% 的屏上面板会被放大 1.17 倍、超出屏幕）
-    set_win_pos(&panel, x, y)?;
-    set_win_size(&panel, pw, ph)?;
-    set_win_pos(&panel, x, y)?;
-    app.state::<AppState>().panel_above.store(!below, Ordering::SeqCst);
-    app.state::<AppState>().panel_anchor.store(((pill_center - x) as f64 / scale).to_bits(), Ordering::SeqCst);
-    request_backdrop(app, &panel, x, y);
+    set_win_pos(panel, x, y)?;
+    set_win_size(panel, pw, ph)?;
+    set_win_pos(panel, x, y)?;
+    app.state::<AppState>().panel_above.store(above, Ordering::SeqCst);
+    app.state::<AppState>().panel_anchor.store(anchor.to_bits(), Ordering::SeqCst);
+    request_backdrop(app, panel, x, y);
     if app.state::<AppState>().material != "none" {
-        winfx::round_window(&panel, PANEL_RADIUS);
+        winfx::round_window(panel, PANEL_RADIUS);
     }
     Ok(())
 }
 
 /// 面板背景：告诉后台面板现在在哪台显示器、哪个位置（物理像素），它按需重做壁纸模糊图并推给前端
 fn request_backdrop(app: &AppHandle, panel: &WebviewWindow, x: i32, y: i32) {
-    if PANEL_SYSTEM_BLUR {
+    if PANEL_SYSTEM_BLUR || native_demo(app) {
         return;
     }
     let m = panel.monitor_from_point(x as f64 + 20.0, y as f64 + 20.0).ok().flatten().or_else(|| panel.current_monitor().ok().flatten());
@@ -347,18 +430,40 @@ fn request_backdrop(app: &AppHandle, panel: &WebviewWindow, x: i32, y: i32) {
     });
 }
 
+/// 从访达或第二次启动唤回面板。面板已在前台时避免重复展开及触发重读。
+fn reopen_panel(app: &AppHandle) {
+    let Some(st) = app.try_state::<AppState>() else { return };
+    qa_panel_log(app, "reopen");
+    if st.panel_open.load(Ordering::SeqCst) {
+        if let Some(panel) = window(app, PANEL).filter(|w| w.is_visible().unwrap_or(false)) {
+            if panel.is_minimized().unwrap_or(false) {
+                let _ = panel.unminimize();
+            }
+            let _ = panel.set_focus();
+            return;
+        }
+    }
+    show_panel(app);
+}
+
 fn show_panel(app: &AppHandle) {
     let Some(panel) = window(app, PANEL) else { return };
     let st = app.state::<AppState>();
     st.panel_gen.fetch_add(1, Ordering::SeqCst);
     st.panel_open.store(true, Ordering::SeqCst);
+    qa_panel_log(app, "open");
+    if st.desktop().capsule_visible {
+        if let Some(cap) = window(app, CAPSULE).filter(|c| !c.is_visible().unwrap_or(false)) {
+            let _ = cap.show();
+        }
+    }
     let _ = place_panel(app);
     // 每次打开面板都再确认一次置顶（任务栏重启、换显示器等情况下系统可能把最顶层标记弄掉）
     set_pinned_inner(app, st.pinned());
     shape_panel(app, true);
     let _ = panel.show();
     if let Some(cap) = window(app, CAPSULE) {
-        winfx::attach_child(&cap, &panel, true);
+        winfx::attach_child(&cap, &panel, st.desktop().capsule_visible && st.pinned());
     }
     let _ = panel.set_focus();
     // 窗口先以"收起"的样子出现，前端收到这个事件后播展开动画
@@ -401,9 +506,11 @@ fn shape_panel(app: &AppHandle, open: bool) {
 }
 
 /// 先通知前端播收回动画，动画播完再隐藏窗口；期间又被打开就不隐藏
-fn hide_panel_inner(app: &AppHandle) {
+fn hide_panel_inner(app: &AppHandle, source: &'static str) {
+    qa_panel_log(app, format_args!("close source={source}"));
     let st = app.state::<AppState>();
     st.panel_open.store(false, Ordering::SeqCst);
+    if let Ok(mut p) = st.tray_point.lock() { *p = None; }
     st.backdrop.closed();
     let gen = st.panel_gen.fetch_add(1, Ordering::SeqCst) + 1;
     shape_panel(app, false);
@@ -417,21 +524,19 @@ fn hide_panel_inner(app: &AppHandle) {
         let st = handle.state::<AppState>();
         if st.panel_gen.load(Ordering::SeqCst) == gen {
             if let Some(panel) = window(&handle, PANEL) {
-                let _ = panel.hide();
+                let ok = panel.hide().is_ok();
+                qa_panel_log(&handle, format_args!("panel-hide ok={ok}"));
             }
         }
     });
     emit_ui(app);
 }
 
-fn toggle_panel_inner(app: &AppHandle) -> bool {
+fn toggle_panel_inner(app: &AppHandle, source: &'static str) -> bool {
     let visible = app.state::<AppState>().panel_open.load(Ordering::SeqCst);
     if visible {
-        hide_panel_inner(app);
+        hide_panel_inner(app, source);
     } else {
-        if let Some(cap) = window(app, CAPSULE) {
-            let _ = cap.show();
-        }
         show_panel(app);
     }
     !visible
@@ -564,6 +669,21 @@ fn watch_capsule(app: AppHandle) {
             tick = tick.wrapping_add(1);
             hover.tick(&app);
             let st = app.state::<AppState>();
+            if tick % 4 == 0 {
+                if cfg!(target_os = "macos") { update_menu(&app); }
+                hidden_for_fullscreen = follow_fullscreen(&app, hidden_for_fullscreen);
+            }
+            if !st.desktop().capsule_visible {
+                hidden_for_fullscreen = false;
+                if tick % 8 == 0 && st.panel_open.load(Ordering::SeqCst) {
+                    let next = sig(&app);
+                    if next != last_sig {
+                        last_sig = next;
+                        let _ = place_panel(&app);
+                    }
+                }
+                continue;
+            }
             let settled = st.capsule_moved.lock().map(|m| m.is_some_and(|t| t.elapsed() > Duration::from_millis(300))).unwrap_or(false);
             if settled && !mouse_down() {
                 if let Ok(mut m) = st.capsule_moved.lock() {
@@ -574,9 +694,6 @@ fn watch_capsule(app: AppHandle) {
                 if cfg!(target_os = "macos") && st.panel_open.load(Ordering::SeqCst) {
                     let _ = place_panel(&app);
                 }
-            }
-            if tick % 4 == 0 {
-                hidden_for_fullscreen = follow_fullscreen(&app, hidden_for_fullscreen);
             }
             if tick % 8 == 0 {
                 let now_sig = sig(&app);
@@ -592,36 +709,51 @@ fn watch_capsule(app: AppHandle) {
     });
 }
 
-/// 胶囊所在的显示器上有程序全屏（看视频、玩游戏、演示）：藏起胶囊（面板开着也收起）；全屏结束再拿出来。
-/// 每秒看一次前台窗口，只调窗口接口。返回现在是不是"因全屏而藏着"
+/// 用户关掉胶囊后面板独立定位，不能再按隐藏窗口的旧坐标判断全屏。
+fn fullscreen_target(capsule_visible: bool, panel_open: bool) -> Option<&'static str> {
+    if capsule_visible { Some(CAPSULE) } else if panel_open { Some(PANEL) } else { None }
+}
+
+/// 返回值只表示胶囊是否因全屏让开，不能据此恢复用户自己关闭的胶囊。
 fn follow_fullscreen(app: &AppHandle, hidden: bool) -> bool {
-    let Some(cap) = window(app, CAPSULE) else { return hidden };
-    // Mac：前台程序在胶囊那块屏上盖满（fullscreen.rs）；主线程一时没空回话就维持原状
+    let st = app.state::<AppState>();
+    let enabled = st.desktop().capsule_visible;
+    let generation = st.panel_gen.load(Ordering::SeqCst);
+    let Some(target) = fullscreen_target(enabled, st.panel_open.load(Ordering::SeqCst)) else { return false };
+    let hidden = enabled && hidden;
+    let Some(anchor) = window(app, target) else { return hidden };
     #[cfg(target_os = "macos")]
-    let on_it = fullscreen::capsule_on_fullscreen(&cap).unwrap_or(hidden);
+    let on_it = fullscreen::window_on_fullscreen(&anchor).unwrap_or(hidden);
     #[cfg(not(target_os = "macos"))]
-    let on_it = match (fullscreen_monitor(), capsule_rect(&cap)) {
+    let on_it = match (fullscreen_monitor(), win_rect(&anchor).ok()) {
         (Some(m), Some(r)) => {
             let (cx, cy) = (r.0 + r.2 / 2, r.1 + r.3 / 2);
             cx >= m.0 && cx < m.0 + m.2 && cy >= m.1 && cy < m.1 + m.3
         }
         _ => false,
     };
-    if on_it && !hidden {
-        if !cap.is_visible().unwrap_or(false) {
+    if on_it == hidden { return hidden; }
+    // 查询前台状态可能等待主线程，期间切换偏好或重开面板时下次重判。
+    if st.desktop().capsule_visible != enabled || st.panel_gen.load(Ordering::SeqCst) != generation {
+        return hidden;
+    }
+    if on_it {
+        // 切换 Space 后系统可能已让胶囊不可见，仍需结束面板这一代。
+        if st.panel_open.load(Ordering::SeqCst) {
+            hide_panel_inner(app, "fullscreen");
+        }
+        if !enabled {
+            qa_panel_log(app, "fullscreen-enter panel-only");
             return false;
         }
-        if app.state::<AppState>().panel_open.load(Ordering::SeqCst) {
-            hide_panel_inner(app);
-        }
-        let _ = cap.hide();
-        return true;
+        let ok = anchor.hide().is_ok();
+        qa_panel_log(app, format_args!("fullscreen-enter capsule-hide={ok}"));
+        return ok;
     }
-    if !on_it && hidden {
-        let _ = cap.show();
-        return false;
-    }
-    hidden
+    // 只恢复主动让开的胶囊，不重开面板。显示失败则下次重试。
+    let ok = anchor.show().is_ok();
+    qa_panel_log(app, format_args!("fullscreen-exit capsule-show={ok}"));
+    !ok
 }
 
 /// 前台窗口盖满了整台显示器（不算桌面、任务栏和本程序自己）：返回那台显示器的矩形（物理像素）
@@ -675,8 +807,12 @@ fn fullscreen_monitor() -> Option<placement::Rect> {
 /// 光标没动就不问窗口位置（问窗口要转到主线程），鼠标不动时什么都不做。其他平台不需要。
 #[derive(Default)]
 struct HoverWatch {
+    #[cfg(target_os = "macos")]
     last_cursor: Option<(f64, f64)>,
+    #[cfg(target_os = "macos")]
     inside: bool,
+    #[cfg(target_os = "macos")]
+    panel_inside: bool,
 }
 
 impl HoverWatch {
@@ -696,6 +832,15 @@ impl HoverWatch {
                 }
                 _ => false,
             };
+            if app.state::<AppState>().panel_open.load(Ordering::SeqCst) {
+                if let (Some((x,y)), Some((a,b,w,h))) = (cur, window(app, PANEL).and_then(|p| win_rect(&p).ok())) {
+                    let over = x >= a as f64 && x < (a+w) as f64 && y >= b as f64 && y < (b+h) as f64;
+                    if over != self.panel_inside {
+                        self.panel_inside = over;
+                        let _ = app.emit_to(PANEL, "panel-hover", over);
+                    }
+                }
+            }
             if inside != self.inside {
                 self.inside = inside;
                 let _ = app.emit_to(CAPSULE, "capsule-hover", inside);
@@ -759,10 +904,10 @@ fn place_capsule_initial(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn set_pinned_inner(app: &AppHandle, pinned: bool) {
-    for label in [CAPSULE, PANEL] {
-        if let Some(w) = window(app, label) {
-            let _ = w.set_always_on_top(pinned);
-        }
+    if let (Some(cap), Some(panel)) = (window(app, CAPSULE), window(app, PANEL)) {
+        if !pinned { winfx::attach_child(&cap, &panel, false); }
+        let _ = cap.set_always_on_top(pinned);
+        let _ = panel.set_always_on_top(true);
     }
 }
 
@@ -777,7 +922,7 @@ fn get_snapshots(state: State<AppState>) -> Vec<PlatformSnapshot> {
 #[tauri::command]
 fn refresh(state: State<AppState>, platform: Option<String>) {
     match platform.as_deref().and_then(|p| state.service(p)) {
-        Some(s) => s.refresh(),
+        Some(s) => s.refresh(true),
         None => state.refresh_all(),
     }
 }
@@ -785,6 +930,9 @@ fn refresh(state: State<AppState>, platform: Option<String>) {
 /// 保存 DeepSeek API key 到系统凭据管理器；成功后立即查一次余额。错误信息里不带 key。
 #[tauri::command]
 fn save_deepseek_key(state: State<AppState>, key: String) -> Result<(), String> {
+    if !consent::get().quota("ds") {
+        return Err("未开启余额查询".into());
+    }
     ds::balance::save_key(&key)?;
     if let Some(s) = state.service("ds") {
         s.settings_changed();
@@ -807,13 +955,16 @@ struct TasksData {
     since: std::collections::HashMap<&'static str, String>,
 }
 
-/// 任务页：四个平台按任务（会话）× 模型的累计
+/// 任务页：各平台按任务（会话）× 模型的累计
 #[tauri::command]
 fn get_tasks(state: State<AppState>) -> TasksData {
     let mut tasks = Vec::new();
     let mut since = std::collections::HashMap::new();
     let c = consent::get();
-    for s in state.services.iter().filter(|s| c.usage(s.id)) {
+    let Ok(hidden) = state.settings.lock().map(|s| s.hidden_platforms.clone()) else {
+        return TasksData { tasks, since };
+    };
+    for s in state.services.iter().filter(|s| c.usage(s.id) && !hidden.contains(s.id)) {
         let t = s.tasks();
         if let Some(first) = t.iter().map(|r| r.first_ms).filter(|&m| m > 0).min() {
             since.insert(s.id, common::days::day_key(first));
@@ -836,12 +987,12 @@ fn get_ui_state(app: AppHandle) -> Result<UiState, String> {
 
 #[tauri::command]
 fn toggle_panel(app: AppHandle) -> bool {
-    toggle_panel_inner(&app)
+    toggle_panel_inner(&app, "capsule")
 }
 
 #[tauri::command]
-fn hide_panel(app: AppHandle) {
-    hide_panel_inner(&app);
+fn hide_panel(app: AppHandle, escape: Option<bool>) {
+    hide_panel_inner(&app, if escape == Some(true) { "escape" } else { "button" });
 }
 
 #[tauri::command]
@@ -851,7 +1002,7 @@ fn set_folded(app: AppHandle, state: State<AppState>, folded: bool) {
     }
     let _ = apply_capsule_size(&app, folded);
     if folded {
-        hide_panel_inner(&app);
+        hide_panel_inner(&app, "fold");
     }
     state.save_settings();
     emit_ui(&app);
@@ -863,6 +1014,11 @@ fn set_pinned(app: AppHandle, state: State<AppState>, pinned: bool) {
         s.pinned = Some(pinned);
     }
     set_pinned_inner(&app, pinned);
+    if pinned && state.desktop().capsule_visible && state.panel_open.load(Ordering::SeqCst) {
+        if let (Some(cap), Some(panel)) = (window(&app, CAPSULE), window(&app, PANEL)) {
+            winfx::attach_child(&cap, &panel, true);
+        }
+    }
     state.save_settings();
     emit_ui(&app);
 }
@@ -1009,13 +1165,104 @@ fn set_autostart_inner(app: &AppHandle, on: bool) -> Result<(), String> {
     if on { m.enable() } else { m.disable() }.map_err(|_| "没能修改开机启动".to_string())
 }
 
+impl Settings {
+    fn change_desktop(&mut self, change: desktop::Change) -> Result<(), &'static str> {
+        let before = self.desktop;
+        self.desktop.change(change)?;
+        if before.idle_minutes != self.desktop.idle_minutes || before.panel_pinned != self.desktop.panel_pinned {
+            self.idle_revision += 1;
+        }
+        Ok(())
+    }
+
+    fn idle_matches(&self, generation: u64, current: u64, revision: u64) -> bool {
+        self.idle_revision == revision && self.desktop.can_close(generation, current)
+    }
+
+    /// 0.1.0 对未安装工具也保存 true。只有自己的账本有覆盖日期且工具仍在，才能沿用旧授权。
+    /// 旧版明确关闭的权限不再提示。以后只认记录下来的确认结果。
+    fn prepare_access(&mut self, legacy: bool, used: impl Fn(&str) -> bool) {
+        let Some(c) = self.consent.as_mut() else {
+            self.reviewed_platforms.clear();
+            return;
+        };
+        if legacy {
+            self.reviewed_platforms.clear();
+            let old = Consent::welcome_defaults();
+            for p in platforms::PLATFORMS.iter() {
+                if old.usage(p.id) && ((!c.usage(p.id) && !c.quota(p.id)) || used(p.id)) {
+                    self.reviewed_platforms.insert(p.id.into());
+                }
+            }
+        }
+        c.restrict_to(&self.reviewed_platforms, self.standalone_ds_balance);
+    }
+
+    fn set_visible(&mut self, id: &str, visible: bool) -> Result<(), String> {
+        if !platforms::PLATFORMS.iter().any(|p| p.id == id) {
+            return Err("未知平台".into());
+        }
+        if visible {
+            self.hidden_platforms.remove(id);
+        } else {
+            self.hidden_platforms.insert(id.into());
+        }
+        Ok(())
+    }
+
+    fn pending(&self, installed: impl Fn(&str) -> bool) -> Vec<&'static str> {
+        if self.consent.is_none() {
+            return Vec::new();
+        }
+        platforms::PLATFORMS.iter()
+            .filter(|p| !self.reviewed_platforms.contains(p.id) && installed(p.id))
+            .map(|p| p.id).collect()
+    }
+
+    fn confirm(&mut self, choice: Consent, reviewed: &[String], installed: impl Fn(&str) -> bool) {
+        let mut next = self.consent.clone().unwrap_or_else(|| choice.clone());
+        for p in platforms::PLATFORMS.iter() {
+            if !self.reviewed_platforms.contains(p.id) && reviewed.iter().any(|id| id == p.id) && installed(p.id) {
+                next.copy_platform(p, &choice);
+                self.reviewed_platforms.insert(p.id.into());
+            }
+        }
+        next.restrict_to(&self.reviewed_platforms, self.standalone_ds_balance);
+        self.consent = Some(next);
+    }
+
+    fn change_permission(&mut self, key: &str, choice: &Consent) -> Result<(), String> {
+        let c = self.consent.as_mut().ok_or("请先完成欢迎页")?;
+        c.copy_key(key, choice)?;
+        if key == "dsBalance" {
+            self.standalone_ds_balance = c.quota("ds");
+        }
+        c.restrict_to(&self.reviewed_platforms, self.standalone_ds_balance);
+        Ok(())
+    }
+}
+
+/// 单独保存显示偏好，不调用 save_consent，不唤醒扫描或额度刷新。
+#[tauri::command]
+fn set_platform_visible(app: AppHandle, state: State<AppState>, platform: String, visible: bool) -> Result<(), String> {
+    state.settings.lock().map_err(|_| "设置不可用")?.set_visible(&platform, visible)?;
+    state.save_settings();
+    emit_ui(&app);
+    update_menu(&app);
+    Ok(())
+}
+
 fn setup_info(app: &AppHandle) -> Setup {
     let st = app.state::<AppState>();
-    let consent = st.settings.lock().ok().and_then(|s| s.consent.clone());
+    let tools = consent::detect();
+    let (consent, pending_platforms) = st.settings.lock().map(|s| {
+        (s.consent.clone(), s.pending(|id| tools.installed(id)))
+    }).unwrap_or_default();
     Setup {
         consent,
-        defaults: Consent::default(),
-        tools: consent::detect(),
+        defaults: Consent::welcome_defaults(),
+        tools,
+        pending_platforms,
         autostart: autostart_on(app),
         claude_renew: st.claude_renew.load(Ordering::SeqCst),
         connect: st.connector.state(),
@@ -1035,27 +1282,49 @@ fn get_setup(app: AppHandle) -> Result<Setup, String> {
     Ok(setup_info(&app))
 }
 
+/// 只在面板可见时检查未确认的工具，平时仅判断目录和命令是否存在。
+#[tauri::command]
+fn check_new_platforms(app: AppHandle, state: State<AppState>) {
+    let Ok(reviewed) = state.settings.lock().map(|s| s.reviewed_platforms.clone()) else { return };
+    if consent::decided() && platforms::PLATFORMS.iter().any(|p| {
+        !reviewed.contains(p.id) && ((p.installed)() || (p.id == "claude" && claude::quota::program().is_some()))
+    }) {
+        emit_setup(&app);
+    }
+}
+
 /// 欢迎页点"开始使用"、或设置里改了某一项：存下授权，各平台按新授权重新读 / 取额度
 #[tauri::command]
-fn save_consent(app: AppHandle, state: State<AppState>, consent: Consent, autostart: Option<bool>) -> Result<(), String> {
+fn save_consent(app: AppHandle, state: State<AppState>, consent: Consent, autostart: Option<bool>, reviewed: Option<Vec<String>>, change: Option<String>) -> Result<(), String> {
     let first = !consent::decided();
-    if let Ok(mut s) = state.settings.lock() {
+    let old = consent::get();
+    let reviewed = reviewed.unwrap_or_default();
+    let tools = (!reviewed.is_empty()).then(consent::detect);
+    let consent = {
+        let mut s = state.settings.lock().map_err(|_| "设置不可用")?;
         // 新用户第一次点"开始使用"：Claude 后台续期默认打开（登录令牌约 8 小时过期，不常用命令行的人额度会一直旧）
         if first {
             s.claude_renew = true;
             state.claude_renew.store(true, Ordering::SeqCst);
         }
-        s.consent = Some(consent.clone());
-    }
-    consent::set(Some(consent.clone()));
+        if let Some(key) = change {
+            s.change_permission(&key, &consent)?;
+        } else {
+            s.confirm(consent, &reviewed, |id| tools.as_ref().is_some_and(|t| t.installed(id)));
+        }
+        consent::set(s.consent.clone());
+        s.consent.clone().ok_or("未保存授权")?
+    };
     state.save_settings();
     let mut err = None;
     if let Some(on) = autostart {
         err = set_autostart_inner(&app, on).err();
     }
     for s in &state.services {
-        s.reapply(&app);
-        s.settings_changed();
+        if first || consent.changed(&old, s.id) {
+            s.reapply(&app);
+            s.settings_changed();
+        }
     }
     if consent.updates && first {
         schedule_update_check(&app, Duration::from_secs(20));
@@ -1256,36 +1525,139 @@ fn load_settings(path: &PathBuf) -> Option<Settings> {
 /// 设置文件不存在、读不出或坏了（from_file = false）一律按新装处理、弹欢迎页，哪怕目录里有账本。
 /// 返回是否做了这次升级（要存一次设置）。
 fn migrate_settings(settings: &mut Settings, from_file: bool) -> bool {
-    let upgraded = from_file && settings.consent.is_none() && settings.schema < SETTINGS_SCHEMA;
+    let upgraded = from_file && settings.consent.is_none() && settings.schema < FIRST_CONSENT_SCHEMA;
     if upgraded {
         settings.consent = Some(Consent::upgraded());
     }
+    if !matches!(settings.desktop.idle_minutes, 0 | 1 | 5) { settings.desktop.idle_minutes = 1; }
     settings.schema = SETTINGS_SCHEMA;
     upgraded
 }
 
 
+#[derive(Default)]
+struct MenuSelection {
+    platform: String,
+    alternate: bool,
+    sample: Option<u8>,
+    last: Option<u8>,
+}
+
+fn update_menu(app: &AppHandle) {
+    if !cfg!(target_os = "macos") { return; }
+    let st = app.state::<AppState>();
+    let (id, alternate, sample, last) = match st.menu.lock() {
+        Ok(m) => (m.platform.clone(), m.alternate, m.sample, m.last),
+        Err(_) => return,
+    };
+    let enabled = st.settings.lock().is_ok_and(|s| s.desktop.menu_percent && !s.hidden_platforms.contains(&id));
+    let pct = if !enabled { None }
+        else if native_demo(app) { sample.filter(|v| *v <= 100) }
+        else if consent::get().quota(&id) && consent::get().usage(&id) {
+            st.service(&id).and_then(|s| s.menu_remaining(alternate, now_ms()))
+        } else { None };
+    if pct == last { return; }
+    let Some(tray) = app.tray_by_id("main") else { return };
+    // tray-icon 在 macOS 上忽略 None，必须显式写空标题。调用主线程之前释放所有锁。
+    if tray.set_title(Some(pct.map(|v| format!("{v}%")).unwrap_or_default())).is_ok() {
+        if let Ok(mut m) = st.menu.lock() { m.last = pct; }
+    }
+}
+
+#[tauri::command]
+fn set_menu_selection(app: AppHandle, window: WebviewWindow, platform: String, alternate: bool, sample: Option<u8>) {
+    if !cfg!(target_os = "macos") { return; }
+    let Some(st) = app.try_state::<AppState>() else { return };
+    let owner = if st.desktop().capsule_visible { CAPSULE } else { PANEL };
+    if window.label() != owner { return; }
+    if let Ok(mut m) = st.menu.lock() {
+        // 胶囊刚隐藏时保留手选的周 / 5h 窗口。真正切换平台后才回到默认。
+        if owner == PANEL && m.platform == platform && m.alternate { return; }
+        m.platform = platform;
+        m.alternate = alternate;
+        m.sample = sample;
+    }
+    update_menu(&app);
+}
+
+#[tauri::command]
+fn close_idle_panel(app: AppHandle, state: State<AppState>, generation: u64, revision: u64) {
+    let accept = state.panel_open.load(Ordering::SeqCst)
+        && state.settings.lock().is_ok_and(|s| s.idle_matches(generation, state.panel_gen.load(Ordering::SeqCst), revision))
+        && consent::decided() && state.connector.state() != "waiting"
+        && state.update.lock().is_ok_and(|u| u.state != "downloading");
+    qa_panel_log(&app, format_args!("idle-request incoming={generation} revision={revision} accept={accept}"));
+    if accept {
+        hide_panel_inner(&app, "idle");
+    }
+}
+
+#[tauri::command]
+fn set_desktop(app: AppHandle, state: State<AppState>, change: desktop::Change) -> Result<(), String> {
+    let (before, after) = {
+        let mut s = state.settings.lock().map_err(|_| "设置不可用")?;
+        let before = s.desktop;
+        s.change_desktop(change)?;
+        qa_panel_log(&app, format_args!("settings minutes={} pinned={} capsule={} revision={}",
+            s.desktop.idle_minutes, s.desktop.panel_pinned, s.desktop.capsule_visible, s.idle_revision));
+        (before, s.desktop)
+    };
+    if before.capsule_visible != after.capsule_visible {
+        if let (Some(cap), Some(panel)) = (window(&app, CAPSULE), window(&app, PANEL)) {
+            let open = state.panel_open.load(Ordering::SeqCst);
+            if !after.capsule_visible {
+                winfx::attach_child(&cap, &panel, false);
+                let _ = cap.hide();
+            } else {
+                let _ = restore_capsule(&app);
+                let _ = cap.show();
+                set_pinned_inner(&app, state.pinned());
+                if open {
+                    let _ = place_panel(&app);
+                    winfx::attach_child(&cap, &panel, state.pinned());
+                }
+            }
+        }
+    }
+    state.save_settings();
+    emit_ui(&app);
+    update_menu(&app);
+    Ok(())
+}
+
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let toggle = MenuItem::with_id(app, "toggle", "显示 / 隐藏面板", true, None::<&str>)?;
     let refresh = MenuItem::with_id(app, "refresh", "立即扫描", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", if native_demo(app.handle()) { "退出 FullBar QA" } else { "退出" }, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&toggle, &refresh, &sep, &quit])?;
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
-        .tooltip("FullBar")
+        .tooltip(if native_demo(app.handle()) { "FullBar QA" } else { "FullBar" })
         .show_menu_on_left_click(false)
         .on_menu_event(|app, e| match e.id.as_ref() {
             "toggle" => {
-                toggle_panel_inner(app);
+                toggle_panel_inner(app, "tray-menu");
             }
             "refresh" => app.state::<AppState>().refresh_all(),
             "quit" => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|tray, e| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-                toggle_panel_inner(tray.app_handle());
+            if let TrayIconEvent::Click { button, button_state, position, .. } = e {
+                let app = tray.app_handle();
+                #[cfg(target_os = "macos")]
+                let point = cursor_point();
+                #[cfg(not(target_os = "macos"))]
+                let point = Some((position.x, position.y));
+                let _ = position;
+                if button == MouseButton::Left && button_state == MouseButtonState::Up {
+                    let st = app.state::<AppState>();
+                    if !st.panel_open.load(Ordering::SeqCst) && !st.desktop().capsule_visible {
+                        if let Ok(mut p) = st.tray_point.lock() { *p = point; }
+                    }
+                    toggle_panel_inner(app, "tray-left");
+                }
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -1300,31 +1672,109 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn start_services(app: &AppHandle, data_dir: &std::path::Path, claude_renew: Arc<AtomicBool>) -> Vec<Arc<Service>> {
+fn start_services(app: &AppHandle, data_dir: &std::path::Path, claude_renew: Arc<AtomicBool>, settings: &mut Settings, legacy: bool) -> Vec<Arc<Service>> {
     let now = now_ms();
-    let codex = codex::CodexSource::new(data_dir.join("codex-ledger.json"));
-    let codex_initial = codex.initial(now);
-    let claude = claude::ClaudeSource::new(data_dir.join("claude-ledger.json"), claude_renew);
-    let claude_initial = claude.build("starting", None, 0, now);
-    let agy = agy::AgySource::new(data_dir.join("agy-ledger.json"));
-    let agy_initial = agy.build("starting", None, 0, now);
-    let ds = ds::DsSource::new(data_dir.join("ds-ledger.json"));
-    let ds_initial = ds.build("starting", None, 0, now);
-    vec![
-        Service::start(app.clone(), Box::new(codex), codex_initial),
-        Service::start(app.clone(), Box::new(claude), claude_initial),
-        Service::start(app.clone(), Box::new(agy), agy_initial),
-        Service::start(app.clone(), Box::new(ds), ds_initial),
+    // 先只加载 FullBar 自己的账本。迁移完成前不启动扫描线程、不读取额度或余额。
+    let readers: Vec<_> = platforms::PLATFORMS.iter().map(|p| {
+        let source = (p.create)(data_dir.join(p.ledger()), claude_renew.clone());
+        assert_eq!(source.id(), p.id);
+        (p, source)
+    }).collect();
+    if legacy && settings.consent.as_ref().is_some_and(|c| c.quota("ds")) {
+        settings.standalone_ds_balance = readers.iter().any(|(p, source)| {
+            p.id == "ds" && source.snapshot("starting", None, 0, now).quota_observed_ms.is_some()
+        });
+    }
+    settings.prepare_access(legacy, |id| readers.iter().any(|(p, source)| {
+        p.id == id && (p.installed)() && source.snapshot("starting", None, 0, now).coverage_start.is_some()
+    }));
+    consent::set(settings.consent.clone());
+    readers.into_iter().map(|(p, mut source)| {
+        if settings.consent.as_ref().is_some_and(|c| c.quota(p.id)) {
+            source.quota_enabled_at_start();
+        }
+        let initial = source.snapshot("starting", None, 0, now);
+        Service::start(app.clone(), source, initial)
+    }).collect()
+}
+
+// 只有独立应用标识的调试构建可以运行原生示例。真实应用不接受示例目录。
+fn native_demo(app: &AppHandle) -> bool {
+    cfg!(debug_assertions) && app.config().identifier == "app.fullbar.qa"
+}
+
+// 仅独立调试应用记录固定事件和数值，路径跟随本次隔离数据目录。
+fn qa_panel_log(app: &AppHandle, event: impl std::fmt::Display) {
+    if !native_demo(app) { return; }
+    use std::io::Write;
+    let Some(st) = app.try_state::<AppState>() else { return };
+    let path = st.settings_path.with_file_name("panel-events.log");
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let generation = st.panel_gen.load(Ordering::SeqCst);
+        let _ = file.write_all(format!("{} gen={generation} {event}\n", now_ms()).as_bytes());
+    }
+}
+
+#[cfg(debug_assertions)]
+fn watch_qa_idle(app: &AppHandle) {
+    use tauri::Listener;
+    let handle = app.clone();
+    app.listen("qa-idle", move |event| {
+        let Ok((at, window, revision, delay, reason, armed)) =
+            serde_json::from_str::<(u64, u64, u64, u64, &str, bool)>(event.payload()) else { return };
+        if matches!(reason, "start" | "stop" | "due" | "enter" | "leave" | "focusin" | "focusout"
+            | "keydown" | "wheel" | "scroll" | "pointerdown") {
+            qa_panel_log(&handle, format_args!(
+                "timer at={at} window={window} revision={revision} delay={delay} reason={reason} armed={armed}"));
+        }
+    });
+}
+
+fn commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        get_snapshots,
+        get_tasks,
+        get_backdrop,
+        refresh,
+        save_deepseek_key,
+        plans::plan_usage,
+        clear_deepseek_key,
+        get_ui_state,
+        toggle_panel,
+        hide_panel,
+        set_folded,
+        capsule_fold_side,
+        set_pinned,
+        set_desktop,
+        set_menu_selection,
+        close_idle_panel,
+        set_claude_renew,
+        set_appearance,
+        set_platform_visible,
+        check_new_platforms,
+        quit_app,
+        get_setup,
+        save_consent,
+        set_autostart,
+        claude_connect,
+        claude_connect_cancel,
+        claude_reopen_browser,
+        check_update_now,
+        install_update
     ]
 }
 
 pub fn run() {
+    let handle_command = commands();
+    let context = tauri::generate_context!();
+    let qa = cfg!(debug_assertions) && context.config().identifier == "app.fullbar.qa";
+    if std::env::var_os("FULLBAR_QA_DIR").is_some() != qa {
+        eprintln!("FullBar QA configuration mismatch");
+        return;
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(cap) = window(app, CAPSULE) {
-                let _ = cap.show();
-            }
-            show_panel(app);
+            reopen_panel(app);
         }))
         // 开机启动：Windows 写当前用户的 Run 注册表项，Mac 装一个 LaunchAgent；只在用户勾选后才写
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
@@ -1333,24 +1783,32 @@ pub fn run() {
             // Mac：只在菜单栏有图标，不占程序坞、不出现在 ⌘Tab 里
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            let data_dir = app.path().app_data_dir()?;
-            // 改名（Usage Cockpit → FullBar）后数据目录换了位置：第一次启动把旧目录里的设置和账本复制过来
-            consent::migrate_legacy_dir(&data_dir);
+            let demo = native_demo(app.handle());
+            let data_dir = if demo {
+                std::env::var_os("FULLBAR_QA_DIR").map(PathBuf::from)
+                    .filter(|p| p.is_absolute() && p.ends_with("native-qa/data")).ok_or("Invalid QA folder")?
+            } else {
+                let dir = app.path().app_data_dir()?;
+                consent::migrate_legacy_dir(&dir);
+                dir
+            };
             let settings_path = data_dir.join("settings.json");
             let loaded = load_settings(&settings_path);
             let from_file = loaded.is_some();
             let mut settings = loaded.unwrap_or_default();
             // M4 之前就在用的老用户：之前用过的各项视为已同意，不弹欢迎页
-            let upgraded = migrate_settings(&mut settings, from_file);
-            // 授权要在各平台开始读之前就位：没同意之前一个文件都不读
-            consent::set(settings.consent.clone());
-            let needs_welcome = settings.consent.is_none();
+            let legacy = settings.schema < 5;
+            let upgraded = migrate_settings(&mut settings, from_file) || (legacy && settings.consent.is_some());
+            let needs_welcome = demo || settings.consent.is_none();
             let claude_renew = Arc::new(AtomicBool::new(settings.claude_renew));
             let emitter = app.handle().clone();
             let backdrop = backdrop::Backdrop::start(data_dir.join("backdrop"), move |m| {
                 let _ = emitter.emit_to(PANEL, "backdrop", m);
             });
-            let services = start_services(app.handle(), &data_dir, claude_renew.clone());
+            let services = if demo {
+                consent::set(Some(Consent::default()));
+                Vec::new()
+            } else { start_services(app.handle(), &data_dir, claude_renew.clone(), &mut settings, legacy) };
             let material = window(app.handle(), PANEL)
                 .filter(|_| PANEL_SYSTEM_BLUR)
                 .map(|p| winfx::apply_panel_material(&p))
@@ -1363,6 +1821,7 @@ pub fn run() {
                 settings_path,
                 material,
                 last_settings_save: Mutex::new(None),
+                save_failed: AtomicBool::new(false),
                 panel_open: AtomicBool::new(false),
                 panel_above: AtomicBool::new(false),
                 panel_gen: AtomicU64::new(0),
@@ -1370,10 +1829,14 @@ pub fn run() {
                 backdrop,
                 capsule_moved: Mutex::new(None),
                 panel_anchor: AtomicU64::new(0f64.to_bits()),
+                tray_point: Mutex::new(None),
+                menu: Mutex::new(MenuSelection::default()),
                 connector: Arc::new(claude::connect::Connector::default()),
                 autostart_mem: AtomicBool::new(false),
                 update: Mutex::new(UpdateState { state: "idle", version: None }),
             });
+            #[cfg(debug_assertions)]
+            if demo { watch_qa_idle(app.handle()); }
             if upgraded {
                 app.state::<AppState>().save_settings();
             }
@@ -1390,13 +1853,15 @@ pub fn run() {
                         let _ = p.set_visible_on_all_workspaces(true);
                     }
                 }
-                cap.show()?;
+                if app.state::<AppState>().desktop().capsule_visible { cap.show()?; }
             }
             build_tray(app)?;
             watch_capsule(app.handle().clone());
-            update_loop(app.handle());
-            migrate_legacy_autostart(app.handle());
-            fix_autostart_path(app.handle());
+            if !demo {
+                update_loop(app.handle());
+                migrate_legacy_autostart(app.handle());
+                fix_autostart_path(app.handle());
+            }
             // 前端可能在 manage 之前就来要过界面状态（那时取不到）：这里再推一次
             emit_ui(app.handle());
             // 第一次启动：直接打开面板显示欢迎页
@@ -1409,7 +1874,7 @@ pub fn run() {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 if w.label() == PANEL {
-                    hide_panel_inner(w.app_handle());
+                    hide_panel_inner(w.app_handle(), "window");
                 } else {
                     let _ = w.hide();
                     emit_ui(w.app_handle());
@@ -1420,6 +1885,7 @@ pub fn run() {
                 // 启动时 WebView2 初始化会处理窗口消息，移动事件可能早于 setup 里的 manage：那时还没有状态，跳过
                 // （用 state() 会 panic，而窗口过程里的 panic 不能展开，整个进程直接终止）
                 let Some(st) = app.try_state::<AppState>() else { return };
+                if !st.desktop().capsule_visible { return; }
                 if let Ok(mut s) = st.settings.lock() {
                     s.capsule_pos = Some((p.x, p.y));
                 }
@@ -1434,32 +1900,17 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![
-            get_snapshots,
-            get_tasks,
-            get_backdrop,
-            refresh,
-            save_deepseek_key,
-            clear_deepseek_key,
-            get_ui_state,
-            toggle_panel,
-            hide_panel,
-            set_folded,
-            capsule_fold_side,
-            set_pinned,
-            set_claude_renew,
-            set_appearance,
-            quit_app,
-            get_setup,
-            save_consent,
-            set_autostart,
-            claude_connect,
-            claude_connect_cancel,
-            claude_reopen_browser,
-            check_update_now,
-            install_update
-        ])
-        .build(tauri::generate_context!())
+        .invoke_handler(move |invoke| {
+            if qa && !matches!(invoke.message.command(),
+                "get_ui_state" | "toggle_panel" | "hide_panel" | "set_folded" | "capsule_fold_side" | "set_pinned"
+                | "set_desktop" | "set_menu_selection" | "close_idle_panel" | "set_appearance" | "set_platform_visible"
+                | "quit_app" | "get_backdrop") {
+                invoke.resolver.reject("Disabled in FullBar QA");
+                return true;
+            }
+            handle_command(invoke)
+        })
+        .build(context)
         .expect("failed to build FullBar");
     app.run(|app, event| {
         match event {
@@ -1469,13 +1920,9 @@ pub fn run() {
                 }
             }
             // Mac：App 已经在运行，又从"应用程序"、Spotlight 或程序坞打开一次。只有菜单栏图标的 App 平时没有窗口可"切回来"，
-            // 之前什么反应都没有（菜单栏图标被刘海挡住时就找不回面板）。现在：拿出胶囊并打开面板
+            // 菜单栏图标被刘海挡住时仍能打开面板，沿用胶囊的显示偏好。
             #[cfg(target_os = "macos")]
-            RunEvent::Reopen { .. } => {
-                if app.try_state::<AppState>().is_some_and(|st| !st.panel_open.load(Ordering::SeqCst)) {
-                    toggle_panel_inner(app);
-                }
-            }
+            RunEvent::Reopen { .. } => reopen_panel(app),
             _ => {}
         }
     });
@@ -1484,6 +1931,40 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_uses_the_visible_window_and_skips_two_closed_windows() {
+        assert_eq!(fullscreen_target(true, true), Some(CAPSULE));
+        assert_eq!(fullscreen_target(true, false), Some(CAPSULE));
+        assert_eq!(fullscreen_target(false, true), Some(PANEL));
+        assert_eq!(fullscreen_target(false, false), None);
+    }
+
+    #[test]
+    fn late_idle_request_cannot_close_after_changing_the_delay_or_pinning() {
+        use desktop::Change::*;
+        let mut s = Settings::default();
+        let first = s.idle_revision;
+        assert!(s.idle_matches(3, 3, first));
+        s.change_desktop(IdleMinutes(5)).unwrap();
+        assert!(!s.idle_matches(3, 3, first));
+        let five = s.idle_revision;
+        assert!(s.idle_matches(3, 3, five));
+        assert!(!s.idle_matches(1, 3, five));
+        s.change_desktop(IdleMinutes(5)).unwrap();
+        s.change_desktop(CapsuleVisible(false)).unwrap();
+        s.change_desktop(MenuPercent(false)).unwrap();
+        assert!(s.idle_matches(3, 3, five));
+        s.change_desktop(IdleMinutes(1)).unwrap();
+        assert!(!s.idle_matches(3, 3, first));
+        let one = s.idle_revision;
+        s.change_desktop(PanelPinned(true)).unwrap();
+        assert!(!s.idle_matches(3, 3, s.idle_revision));
+        s.change_desktop(PanelPinned(false)).unwrap();
+        assert!(!s.idle_matches(3, 3, one));
+        assert!(s.idle_matches(3, 3, s.idle_revision));
+        assert!(serde_json::to_value(s).unwrap().get("idle_revision").is_none());
+    }
 
     #[test]
     fn update_check_result_maps_to_settings_state() {
@@ -1514,7 +1995,7 @@ mod tests {
         let mut s = load_settings(&d.path().join("settings.json")).unwrap();
         assert!(migrate_settings(&mut s, true));
         let c = s.consent.clone().unwrap();
-        assert!(c.codex && c.claude_quota && c.ds_balance && !c.ds_harness_key);
+        assert!(c.usage("codex") && c.quota("claude") && c.quota("ds") && !c.ds_harness_key);
         assert!(!s.claude_renew, "老用户的续期开关保持原样");
         assert_eq!(appearance(&s.appearance), "system", "旧设置文件没有外观字段：跟随系统");
         assert_eq!((appearance("light"), appearance("dark"), appearance("auto")), ("light", "dark", "system"));
@@ -1530,9 +2011,152 @@ mod tests {
     }
 
     #[test]
+    fn schema_four_without_consent_still_needs_welcome() {
+        let mut s: Settings = serde_json::from_str(r#"{"schema":4,"folded":false,"consent":null}"#).unwrap();
+        assert!(!migrate_settings(&mut s, true));
+        assert!(s.consent.is_none());
+    }
+
+    #[test]
+    fn v010_settings_round_trip_preserves_choices() {
+        let old = serde_json::json!({
+            "schema": 4, "pinned": false, "folded": true, "appearance": "light",
+            "capsule_pos": [110, 205], "claude_renew": true,
+            "consent": {
+                "codex": false, "claude": true, "claudeQuota": false, "agy": false,
+                "agyQuota": true, "ds": true, "dsBalance": false, "dsHarnessKey": false, "updates": false
+            }
+        });
+        let mut s: Settings = serde_json::from_value(old.clone()).unwrap();
+        assert!(!migrate_settings(&mut s, true));
+        s.prepare_access(true, |_| true);
+        let saved = serde_json::to_value(&s).unwrap();
+        for (key, value) in old.as_object().unwrap() {
+            if key == "schema" {
+                assert_eq!(saved[key], SETTINGS_SCHEMA);
+                continue;
+            }
+            if key == "consent" {
+                for (grant, choice) in value.as_object().unwrap() {
+                    assert_eq!(saved[key][grant], *choice, "{grant}");
+                }
+                assert_eq!(saved[key]["grok"], false);
+                assert_eq!(s.pending(|id| id == "grok"), ["grok"]);
+                continue;
+            }
+            assert_eq!(&saved[key], value, "{key}");
+        }
+        let c = serde_json::from_value::<Settings>(saved).unwrap().consent.unwrap();
+        assert!(!c.usage("codex") && !c.quota("codex"));
+        assert!(c.usage("claude") && !c.quota("claude"));
+        assert!(!c.usage("agy") && c.quota("agy"));
+        assert!(c.usage("ds") && !c.quota("ds") && !c.ds_harness_key && !c.updates);
+    }
+
+    #[test]
+    fn hiding_platforms_persists_without_touching_consent() {
+        let mut s = Settings::default();
+        s.confirm(Consent::welcome_defaults(), &["codex".into(), "ds".into()], |_| true);
+        let before = s.consent.clone();
+        assert!(s.hidden_platforms.is_empty());
+        for p in platforms::PLATFORMS.iter() {
+            s.set_visible(p.id, false).unwrap();
+        }
+        assert!(s.set_visible("unknown", false).is_err());
+        let mut again: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        again.prepare_access(false, |_| panic!("must not rescan old grants"));
+        assert_eq!(again.hidden_platforms.len(), platforms::PLATFORMS.len());
+        assert_eq!(again.consent, before);
+        assert!(again.consent.as_ref().unwrap().usage("codex"));
+        again.set_visible("claude", true).unwrap();
+        assert!(!again.consent.as_ref().unwrap().usage("claude"));
+        assert!(again.hidden_platforms.contains("codex"));
+    }
+
+    #[test]
+    fn settings_round_trip_includes_visibility_and_rejects_stale_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut s = Settings { schema: SETTINGS_SCHEMA, ..Default::default() };
+        s.confirm(Consent::welcome_defaults(), &["claude".into()], |_| true);
+        let stale = Consent::welcome_defaults();
+        s.change_permission("claudeQuota", &Consent::default()).unwrap();
+        s.confirm(stale.clone(), &["codex".into(), "claude".into()], |_| true);
+        s.change_permission("updates", &stale).unwrap();
+        s.set_visible("codex", false).unwrap();
+        write_settings(&path, &s).unwrap();
+        let mut again = load_settings(&path).unwrap();
+        again.prepare_access(false, |_| false);
+        assert!(again.hidden_platforms.contains("codex"));
+        let c = again.consent.as_ref().unwrap();
+        assert!(c.usage("codex") && c.usage("claude") && !c.quota("claude"));
+        assert!(write_settings(&path.join("not-a-dir"), &s).is_err());
+    }
+
+    #[test]
+    fn standalone_balance_does_not_grant_future_harness_access() {
+        let mut s = Settings::default();
+        s.confirm(Consent::welcome_defaults(), &[], |_| false);
+        s.change_permission("dsBalance", &Consent::welcome_defaults()).unwrap();
+        s.prepare_access(false, |_| false);
+        let c = s.consent.as_ref().unwrap();
+        assert!(c.quota("ds") && !c.usage("ds") && !c.ds_harness_key);
+        assert_eq!(s.pending(|id| id == "ds"), ["ds"]);
+        s.change_permission("dsBalance", &Consent::default()).unwrap();
+        assert!(!s.consent.as_ref().unwrap().quota("ds"));
+    }
+
+    #[test]
+    fn reactivating_balance_does_not_restore_a_dormant_harness_key_grant() {
+        let mut s: Settings = serde_json::from_str(
+            r#"{"schema":4,"folded":false,"consent":{"ds":false,"dsBalance":false,"dsHarnessKey":true}}"#
+        ).unwrap();
+        s.prepare_access(true, |_| false);
+        s.change_permission("dsBalance", &Consent::welcome_defaults()).unwrap();
+        let c = s.consent.unwrap();
+        assert!(c.quota("ds") && !c.usage("ds") && !c.ds_harness_key);
+    }
+
+    #[test]
+    fn legacy_presets_do_not_authorize_an_unseen_tool() {
+        let mut s = Settings { schema: 4, consent: Some(Consent::welcome_defaults()), ..Default::default() };
+        migrate_settings(&mut s, true);
+        s.prepare_access(true, |id| id == "codex");
+        assert!(s.consent.as_ref().unwrap().usage("codex"));
+        let unconfirmed = s.consent.as_ref().unwrap();
+        assert!(!unconfirmed.usage("ds") && !unconfirmed.quota("ds") && !unconfirmed.ds_harness_key);
+        assert!(!unconfirmed.usage("claude") && !unconfirmed.quota("claude"));
+        assert_eq!(s.pending(|id| id == "ds"), ["ds"]);
+        s.confirm(Consent::welcome_defaults(), &[], |_| true);
+        assert!(!s.consent.as_ref().unwrap().usage("ds"));
+        s.confirm(s.consent.clone().unwrap(), &["ds".into()], |_| true);
+        let mut again: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        again.prepare_access(false, |_| false);
+        assert!(again.pending(|id| id == "ds").is_empty());
+        assert!(!again.consent.unwrap().quota("ds"));
+    }
+
+    #[test]
+    fn welcome_only_approves_tools_present_and_actually_shown() {
+        let mut s = Settings::default();
+        assert!(s.pending(|_| true).is_empty());
+        s.confirm(Consent::welcome_defaults(), &["codex".into(), "ds".into()], |id| id != "ds");
+        let c = s.consent.as_ref().unwrap();
+        assert!(c.usage("codex") && !c.usage("agy") && !c.usage("ds") && !c.ds_harness_key);
+        assert_eq!(s.pending(|id| id == "agy"), ["agy"]);
+        s.confirm(Consent::welcome_defaults(), &["agy".into()], |id| id == "agy");
+        let c = s.consent.unwrap();
+        assert!(c.usage("agy") && c.quota("agy") && !c.usage("claude"));
+    }
+
+    #[test]
     fn broken_or_missing_settings_shows_welcome() {
         // 设置文件坏了、空了或被删了，目录里还有账本：按新装处理，弹欢迎页，授权一项都不默认打开
-        for content in [Some("{\"folded\":tru"), Some(""), None] {
+        for content in [
+            Some("{\"folded\":tru"), Some(""), None,
+            Some(r#"{"schema":4,"folded":false,"consent":{"codex":false,"codex":true}}"#),
+            Some(r#"{"schema":4,"folded":false,"consent":{"agyQuota":"true"}}"#),
+        ] {
             let d = tempfile::tempdir().unwrap();
             fs::write(d.path().join("codex-ledger.json"), b"{}").unwrap();
             let path = d.path().join("settings.json");

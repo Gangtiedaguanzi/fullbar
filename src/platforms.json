@@ -1,0 +1,65 @@
+{
+  "codex": {
+    "order": 1,
+    "name": "Codex",
+    "icon": "codex.svg",
+    "quota": "codex",
+    "usageTip": "读 ~/.codex/sessions 里的会话日志\n额度和套餐也在这些日志里，不联网",
+    "quotaTip": "Codex 的额度在本机日志里，跟着“记录”走",
+    "notFoundTip": "~/.codex/sessions 里还没有会话日志",
+    "quotaSourceTip": "这台电脑上的 Codex 每次回复时更新\n云端任务、网页、手机和别的电脑上用的这里看不到"
+  },
+  "claude": {
+    "order": 2,
+    "name": "Claude Code",
+    "shortName": "Claude",
+    "icon": "claude.svg",
+    "quota": "claudeQuota",
+    "usageTip": "读 ~/.claude/projects 里的会话日志",
+    "quotaTip": "读 Claude Code 的登录信息，查官方额度接口\napi.anthropic.com · 打开面板时，最多每 10 分钟一次\n在 Claude 页手动刷新时，只在本机重新核对套餐",
+    "notFoundTip": "~/.claude/projects 里还没有会话日志",
+    "quotaSourceTip": "Anthropic 官方接口，打开面板时更新，最多每 10 分钟一次"
+  },
+  "agy": {
+    "order": 3,
+    "name": "Antigravity",
+    "icon": "antigravity.svg",
+    "quota": "agyQuota",
+    "usageTip": "读 ~/.gemini/antigravity 里的会话记录和项目文件夹名",
+    "quotaTip": "连本机正在运行的 Antigravity 服务\n只连 127.0.0.1，不出本机",
+    "notFoundTip": "~/.gemini/antigravity 里还没有会话记录",
+    "quotaSourceTip": "Antigravity 本机服务（只连本机），打开面板时更新"
+  },
+  "ds": {
+    "order": 4,
+    "name": "DeepSeek",
+    "icon": "deepseek-mask.png",
+    "quota": "dsBalance",
+    "usageTip": "读 ~/.dsh/sessions 里的 DeepSeek Harness 会话",
+    "quotaTip": "查 DeepSeek 官方余额接口\napi.deepseek.com · 最多每 30 分钟一次",
+    "notFoundTip": "~/.dsh/sessions 里还没有 DeepSeek Harness 会话",
+    "quotaSourceTip": "DeepSeek 官方接口，打开面板时更新，最多每 30 分钟一次\nkey 存在系统凭据管理器里（或环境变量 DEEPSEEK_API_KEY）"
+  },
+  "grok": {
+    "order": 5,
+    "name": "Grok Build",
+    "shortName": "Grok",
+    "icon": "grok.svg",
+    "quota": null,
+    "usageTip": "只读 Grok Build 会话目录中的 usage.json 用量元数据\n不读对话、登录文件或密钥，不联网",
+    "quotaTip": "仅记录本机用量",
+    "notFoundTip": "没有找到 Grok Build 的本机用量账本",
+    "quotaSourceTip": "本机用量账本不提供订阅剩余额度"
+  },
+  "workbuddy": {
+    "order": 6,
+    "name": "WorkBuddy",
+    "shortName": "WorkBuddy",
+    "icon": "workbuddy.svg",
+    "quota": null,
+    "usageTip": "只取 ~/.workbuddy/projects 会话中的用量元数据\n不提取正文、标题或登录信息，不联网",
+    "quotaTip": "仅记录本机用量",
+    "notFoundTip": "未找到 WorkBuddy 的本地用量记录",
+    "quotaSourceTip": "本机记录不提供订阅余量或实际扣费"
+  }
+}

@@ -6,6 +6,7 @@ import { bootTheme } from "./lib/theme";
 
 // 首帧前定好深浅色，不闪
 bootTheme();
+if (/Windows NT/.test(navigator.userAgent)) document.documentElement.dataset.windows = "";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

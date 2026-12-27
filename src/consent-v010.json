@@ -1,0 +1,11 @@
+{
+  "codex": true,
+  "claude": true,
+  "claudeQuota": true,
+  "agy": true,
+  "agyQuota": true,
+  "ds": true,
+  "dsBalance": true,
+  "dsHarnessKey": true,
+  "updates": true
+}

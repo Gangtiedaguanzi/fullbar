@@ -20,7 +20,7 @@ use crate::common::snapshot::{day_views, Cumulative, PlatformSnapshot, QuotaStat
 use crate::common::tok::Tok;
 use crate::common::{walk_files, FileInfo};
 
-/// 本机服务至少隔这么久才再问一次（打开面板时）
+/// 打开面板、手动刷新时，至少隔这么久才再问一次本机服务。
 const QUOTA_MIN_INTERVAL_MS: i64 = 30_000;
 
 pub fn homes() -> Vec<(PathBuf, &'static str)> {
@@ -115,8 +115,37 @@ impl AgySource {
         Self { homes, l: DayLedger::new(), path: PathBuf::new(), th: Throttle::unlimited(), finder: quota::Finder::default(), quota_state: "loading", ws_seen: HashMap::new(), ws_checked: HashSet::new() }
     }
 
+    fn quota_throttled(&self, now: i64) -> bool {
+        self.l.quota.as_ref().is_some_and(|q| {
+            (0..QUOTA_MIN_INTERVAL_MS).contains(&now.saturating_sub(q.last_attempt_ms))
+        })
+    }
+
+    fn record_quota(&mut self, now: i64, result: quota::Fetch) {
+        let q = self.l.quota.get_or_insert_with(QuotaCache::default);
+        q.last_attempt_ms = now;
+        self.quota_state = match result {
+            quota::Fetch::Ok(limits, plan) if !limits.is_empty() => {
+                q.limits = limits;
+                q.plan = plan;
+                q.observed_ms = now;
+                "ok"
+            }
+            quota::Fetch::NotRunning => "not-running",
+            quota::Fetch::NoToken => "unsupported",
+            quota::Fetch::Login => {
+                // 登录已失效，重启后也不能把旧账号的读数当成当前账号的缓存。
+                *q = QuotaCache { last_attempt_ms: now, ..Default::default() };
+                "login"
+            }
+            quota::Fetch::Error | quota::Fetch::Ok(..) => "error",
+        };
+    }
+
     pub fn build(&self, status: &str, scanned_at: Option<i64>, failed: usize, now: i64) -> PlatformSnapshot {
-        let q = self.l.quota.as_ref();
+        let q = self.l.quota.as_ref().filter(|q| q.observed_ms > 0 && !q.limits.is_empty());
+        // 冷启动到首次查询之间只知道上次读数。loading 会被菜单栏当作可用新值。
+        let quota_state = if self.quota_state == "loading" && q.is_some() { "waiting" } else { self.quota_state };
         let cov = self.l.coverage_start.as_deref();
         PlatformSnapshot {
             platform: "agy",
@@ -125,16 +154,15 @@ impl AgySource {
             progress: None,
             scanned_at_ms: scanned_at,
             failed_files: failed,
-            quota_state: self.quota_state,
-            quota_observed_ms: q.map(|q| q.observed_ms).filter(|&t| t > 0),
-            // 取不到时不显示旧额度（本机服务的额度变化快，旧值容易误导）
-            limits: if self.quota_state == "ok" { q.map(|q| q.limits.clone()).unwrap_or_default() } else { Vec::new() },
+            quota_state,
+            quota_observed_ms: q.map(|q| q.observed_ms),
+            limits: q.map(|q| q.limits.clone()).unwrap_or_default(),
             plan: q.and_then(|q| q.plan.clone()),
             credits: None,
             unlimited_credits: false,
             balance: None,
             key_saved: false,
-        key_source: None,
+            key_source: None,
             latest_model: self.l.latest_model.clone(),
             coverage_start: cov.map(String::from),
             today: day_key(now),
@@ -281,23 +309,11 @@ impl Source for AgySource {
     }
 
     fn poll_quota(&mut self, now: i64, force: bool) -> bool {
-        let q = self.l.quota.get_or_insert_with(QuotaCache::default);
-        if !force && now - q.last_attempt_ms < QUOTA_MIN_INTERVAL_MS {
+        if !force && self.quota_throttled(now) {
             return false;
         }
-        q.last_attempt_ms = now;
-        self.quota_state = match self.finder.fetch() {
-            quota::Fetch::Ok(limits, plan) => {
-                q.limits = limits;
-                q.plan = plan.or(q.plan.take());
-                q.observed_ms = now;
-                "ok"
-            }
-            quota::Fetch::NotRunning => "not-running",
-            quota::Fetch::NoToken => "unsupported",
-            quota::Fetch::Login => "login",
-            quota::Fetch::Error => "error",
-        };
+        let result = self.finder.fetch();
+        self.record_quota(now, result);
         true
     }
 }
@@ -307,6 +323,112 @@ mod tests {
     use super::*;
     use chrono::{SecondsFormat, TimeZone, Utc};
     use std::io::Write;
+
+    fn sample_quota(used: f64, now: i64) -> quota::Fetch {
+        let limit = crate::common::snapshot::Limit {
+            id: "weekly".into(), label: "本周".into(), used_percent: used,
+            window_minutes: Some(10080), resets_at_ms: Some(now + 3_600_000),
+        };
+        quota::Fetch::Ok(vec![limit], Some("Sample".into()))
+    }
+
+    #[test]
+    fn menu_requires_fresh_quota_but_not_a_usage_file() {
+        let now = 1_760_000_000_000;
+        let mut src = AgySource::with_homes(Vec::new());
+        src.record_quota(now, sample_quota(31.0, now));
+        let mut s = src.snapshot("missing", None, 0, now);
+        assert_eq!(s.menu_remaining(false, now), Some(69));
+        s.platform = "codex";
+        assert_eq!(s.menu_remaining(false, now), None);
+        s.platform = "agy";
+        s.quota_observed_ms = None;
+        assert_eq!(s.menu_remaining(false, now), None);
+        assert_eq!(src.snapshot("off", None, 0, now).menu_remaining(false, now), None);
+        for state in ["loading", "waiting", "not-running", "unsupported", "error", "off"] {
+            let mut stale = src.snapshot("ready", None, 0, now);
+            stale.quota_state = state;
+            assert_eq!(stale.menu_remaining(false, now + 86_400_000), None);
+        }
+    }
+
+    #[test]
+    fn cached_quota_in_a_new_process_without_usage_files() {
+        const READER: &str = "FULLBAR_TEST_AGY_READER";
+        let yesterday = 1_760_000_000_000;
+        let today = yesterday + 86_400_000;
+        if std::env::var_os(READER).is_some() {
+            // 子进程只读临时账本，不扫描用户目录，也不连接本机服务。
+            let mut src = AgySource::new(PathBuf::from("sample-ledger.json"));
+            assert_eq!(src.snapshot("starting", None, 0, today).quota_state, "waiting");
+            src.record_quota(today, quota::Fetch::NotRunning);
+            let s = src.snapshot("missing", None, 0, today);
+            assert_eq!(s.quota_observed_ms, Some(yesterday));
+            assert_eq!(s.limits[0].used_percent, 31.0);
+            assert_eq!(s.menu_remaining(false, today), None);
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut src = AgySource::new(dir.path().join("sample-ledger.json"));
+        src.record_quota(yesterday, sample_quota(31.0, yesterday));
+        src.save();
+        drop(src);
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(READER, "1")
+            .current_dir(dir.path())
+            .output().unwrap();
+        let report = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && report.contains("1 passed"), "{report}");
+    }
+
+    #[test]
+    fn last_quota_survives_restart_and_failed_attempts_until_new_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample-ledger.json");
+        let yesterday = 1_760_000_000_000;
+        let today = yesterday + 86_400_000;
+        let mut src = AgySource::new(path.clone());
+        src.record_quota(yesterday, sample_quota(31.0, yesterday));
+        src.save();
+        let mut src = AgySource::new(path.clone());
+        assert_eq!(src.snapshot("starting", None, 0, today).quota_state, "waiting");
+        for response in [quota::Fetch::NotRunning, quota::Fetch::Error, quota::Fetch::NoToken] {
+            src.record_quota(today, response);
+            let mut snap = src.snapshot("ready", None, 0, today);
+            assert_eq!(snap.limits[0].used_percent, 31.0);
+            assert_eq!(snap.quota_observed_ms, Some(yesterday));
+            assert!(!matches!(snap.quota_state, "ok" | "loading"));
+            let grants: crate::common::consent::Consent = serde_json::from_str(r#"{"agy":true,"agyQuota":false}"#).unwrap();
+            grants.apply(&mut snap);
+            assert!(snap.limits.is_empty() && snap.plan.is_none() && snap.quota_observed_ms.is_none());
+        }
+        src.save();
+        let mut src = AgySource::new(path);
+        assert!(src.quota_throttled(today + 1));
+        assert!(!src.quota_throttled(today + QUOTA_MIN_INTERVAL_MS));
+        assert!(!src.quota_throttled(yesterday));
+        assert_eq!(src.snapshot("starting", None, 0, today).limits[0].used_percent, 31.0);
+        src.record_quota(today, sample_quota(100.0, today));
+        let live = src.snapshot("ready", None, 0, today);
+        assert_eq!((live.quota_state, live.quota_observed_ms, live.limits[0].used_percent), ("ok", Some(today), 100.0));
+    }
+
+    #[test]
+    fn missing_observation_or_signed_out_does_not_reveal_cached_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample-ledger.json");
+        let now = 1_760_000_000_000;
+        let mut src = AgySource::new(path.clone());
+        src.record_quota(now, quota::Fetch::NotRunning);
+        assert!(src.snapshot("ready", None, 0, now).limits.is_empty());
+        src.record_quota(now, sample_quota(31.0, now));
+        src.record_quota(now + 1, quota::Fetch::Login);
+        assert_eq!(src.snapshot("ready", None, 0, now).quota_state, "login");
+        src.save();
+        let restart = AgySource::new(path).snapshot("starting", None, 0, now + 2);
+        assert!(restart.limits.is_empty() && restart.plan.is_none() && restart.quota_observed_ms.is_none());
+    }
 
     fn step(ms: i64, i: i64, model: &str, inp: u64, cr: u64, out: u64) -> String {
         format!(

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { balanceLevel, headline, quotaLevel, readPct, SOURCES, stateLabel, type PlatformView, type WindowView } from "../lib/view";
+import { agyLastReading, balanceLevel, headline, quotaLevel, readPct, stateLabel, tokTotal, type PlatformView, type WindowView } from "../lib/view";
+import { PLATFORMS, SOURCES } from "../lib/platforms";
 import { Slot } from "./Motion";
 import type { SourceId } from "../types";
 import { PlatformIcon } from "./PlatformIcon";
-import { fDur, moneyParts } from "../lib/format";
-import { capsuleFoldSide, onCapsuleHover, setFolded, setPinned, startWindowDrag, togglePanel } from "../lib/bridge";
+import { fDur, fTok, moneyParts } from "../lib/format";
+import { capsuleFoldSide, menuSelection, onCapsuleHover, setFolded, setPinned, startWindowDrag, togglePanel } from "../lib/bridge";
 import { reducedMotion, useSpring } from "../lib/hooks";
 import { isMac, newWheelState, wheelStep, wheelTime } from "../lib/wheel";
 import { FoldIcon, PinIcon } from "./Icons";
@@ -29,7 +30,8 @@ const windowTag = (w: WindowView, isShort: boolean) => (isShort ? `${Math.round(
 
 interface Props {
   view: PlatformView | null;
-  platform: SourceId;
+  platform: SourceId | "overview";
+  loading?: boolean;
   pinned: boolean;
   folded: boolean;
   /** 浏览器预览里没有窗口：由外层处理开合 */
@@ -38,6 +40,8 @@ interface Props {
   onPin?: (pinned: boolean) => void;
   /** 面板开着：胶囊不变淡 */
   active?: boolean;
+  menuOwner?: boolean;
+  onPercent?: (value: number | null) => void;
   /** 滚轮切换平台 */
   onPlatform?: (id: SourceId) => void;
   /** 滚轮能切到的平台（只有已连接的）；不给就是全部 */
@@ -52,10 +56,11 @@ const IDLE_MS = 6000;
 /** 剩余低于这个百分比时圆环闪一下（每个额度窗口掉到这以下只闪一次，回升后再掉下来才再闪） */
 const FLASH_BELOW = 10;
 
-export function Capsule({ view, platform, pinned, folded, onToggle, onFold, onPin, active = false, onPlatform, sources = SOURCES }: Props) {
+export function Capsule({ view, platform, loading, pinned, folded, onToggle, onFold, onPin, active = false, menuOwner = false, onPercent, onPlatform, sources = SOURCES }: Props) {
   // 有两个额度窗口（本周 + 5 小时）时，点圆环在两者之间切换；只有一个窗口的平台点圆环和点别处一样打开面板
   // 默认显示剩得少的那个（5 小时更紧就先显示 5 小时，和总览卡片同一个，见 view.ts 的 headline）；shortFor：用户在这个平台上点圆环换过一次。换了平台自然回到默认
   const [shortFor, setShortFor] = useState<SourceId | null>(null);
+  useEffect(() => { setShortFor(null); }, [platform]);
   // 平台的主额度（Codex / Claude 本周，Antigravity 剩余最少的一组）；DeepSeek 没有额度，显示余额
   const weekly = view?.primary ?? null;
   const short = weekly ? view?.short ?? null : null;
@@ -65,22 +70,31 @@ export function Capsule({ view, platform, pinned, folded, onToggle, onFold, onPi
   const canSwitch = !!short;
   const w = canSwitch && showShort ? short : weekly;
   const pct = w ? w.remaining : null;
+  const alternate = shortFor === platform;
+  const menuPct = view?.quotaState === "ok" || view?.quotaState === "loading" ? pct : null;
+  useEffect(() => {
+    if (menuOwner) menuSelection(platform, alternate, menuPct);
+    onPercent?.(menuPct);
+  }, [menuOwner, platform, alternate, menuPct, onPercent]);
   // DeepSeek 余额：用完红、偏低黄，够用不标
   const bal = money ? balanceLevel(view!.balance) : null;
-  const level = pct == null ? bal?.level ?? "none" : quotaLevel(pct);
+  const lastReading = view && agyLastReading(view);
+  const level = pct == null ? bal?.level ?? "none" : lastReading ? "none" : quotaLevel(pct);
   // 圆环弧线（和折叠时圆点里的数字）由弹簧驱动，切换时平滑过去；文字用翻牌槽换
   const shown = useSpring(pct ?? 0);
-  const state = view && view.quotaState !== "ok" && view.quotaState !== "loading" ? stateLabel(platform, view.quotaState) : null;
+  const state = view && view.quotaState !== "ok" && view.quotaState !== "loading" ? lastReading?.label ?? stateLabel(platform, view.quotaState) : null;
   const stale = !!w && !!state;
   // 首次读取有进度时（Codex 按文件数、Claude 补读按 MB）带上百分比
   const pctRead = view ? readPct(view) : null;
+  const usage = view && platform !== "overview" && !PLATFORMS[platform].quota ? fTok(view.d1 && tokTotal(view.d1)) : null;
   const sub = !view
-    ? "读取中…"
+    ? loading ? "读取中…" : "选择平台"
+    : usage ? "今日用量"
     : money
       ? bal ? `余额${bal.word}` : "余额"
       : w
         // 额度记录过旧（待刷新）或这次没取到（暂时取不到）：显示状态词、数字变淡，不和新数据长得一样
-        ? stale ? state! : w.inferred ? "已重置" : `${fDur(w.leftMs ?? 0)}后重置`
+        ? stale ? state! : w.inferred ? "已重置" : w.leftMs == null ? "重置时间未知" : `${fDur(w.leftMs)}后重置`
         // 没开启 / 没找到优先于额度状态词（没装 Antigravity 时不该显示"未运行"）
         : view.off ? "未开启" : !view.found ? "未找到数据" : state ?? (pctRead != null ? `读取中 ${pctRead}%` : view.scanning || platform === "ds" ? "读取中…" : "暂无额度");
   // 能切换时标"周 / 5h"；不能切换但主额度不是每周的（例如只有 5 小时额度的免费档）也标出来，免得误以为是每周
@@ -89,7 +103,7 @@ export function Capsule({ view, platform, pinned, folded, onToggle, onFold, onPi
   // 翻牌方向：换平台按标签栏顺序（往右的平台往上翻）；同一平台切到 5 小时往上翻、切回本周往下翻
   const last = useRef({ platform, tag });
   let dir = 1;
-  if (last.current.platform !== platform) dir = Math.sign(SOURCES.indexOf(platform) - SOURCES.indexOf(last.current.platform)) || 1;
+  if (last.current.platform !== platform && platform !== "overview" && last.current.platform !== "overview") dir = Math.sign(SOURCES.indexOf(platform) - SOURCES.indexOf(last.current.platform)) || 1;
   else if (last.current.tag !== tag) dir = tag && tag !== "周" ? 1 : -1;
   useEffect(() => { last.current = { platform, tag }; });
   // 内容"身份"变了（平台、额度窗口、有无数据）才翻牌；倒计时每分钟变一次只原地更新，不抢注意力
@@ -114,7 +128,7 @@ export function Capsule({ view, platform, pinned, folded, onToggle, onFold, onPi
   const flashed = useRef(new Set<string>());
   const [flash, setFlash] = useState(0);
   const lowKey = `${platform}|${tag ?? ""}`;
-  const isLow = pct != null && pct < FLASH_BELOW;
+  const isLow = !lastReading && pct != null && pct < FLASH_BELOW;
   useEffect(() => {
     if (!isLow) { flashed.current.delete(lowKey); return; }
     if (flashed.current.has(lowKey)) return;
@@ -135,7 +149,7 @@ export function Capsule({ view, platform, pinned, folded, onToggle, onFold, onPi
     const mac = isMac();
     const step = wheelStep(wheel.current, e.deltaX, e.deltaY, wheelTime(e, mac), mac);
     if (!step) return;
-    if (sources.length < 2) return;
+    if (sources.length < 2 || platform === "overview") return;
     const i = Math.max(0, sources.indexOf(platform));
     onPlatform(sources[(i + step + sources.length) % sources.length]);
   };
@@ -189,7 +203,7 @@ export function Capsule({ view, platform, pinned, folded, onToggle, onFold, onPi
     down.current = null;
     if (!d || d.dragging) return;
     if (folded) void fold(false);
-    else if (d.onRing && canSwitch) setShortFor(s => (s === platform ? null : platform));
+    else if (d.onRing && canSwitch && platform !== "overview") setShortFor(s => (s === platform ? null : platform));
     else (onToggle ?? (() => togglePanel()))();
   };
 
@@ -199,6 +213,7 @@ export function Capsule({ view, platform, pinned, folded, onToggle, onFold, onPi
       data-side={side}
       data-platform={platform}
       data-level={level}
+      title={lastReading?.tip}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -211,15 +226,18 @@ export function Capsule({ view, platform, pinned, folded, onToggle, onFold, onPi
         <span className="ctr num">{money ? money.sym.trim() : pct == null ? "—" : Math.round(shown)}</span>
         {/* 折叠成圆点时中间放平台图标（圆环本身就是剩余比例），鼠标移上去换成数字 */}
         <span className="orb-ico"><PlatformIcon id={platform} size={22} /></span>
-        {tag && <span key={tag} className="ring-tag swap">{tag}</span>}
+        {(tag || usage) && <span key={tag ?? "today"} className="ring-tag swap">{usage ? "今" : tag}</span>}
       </div>
       <div className="cap-main">
-        <Slot k={ident} dir={dir} className="cap-pct num">{money ? money.sym + money.n : pct == null ? "—" : `${pct}%`}</Slot>
+        <Slot k={ident} dir={dir} className="cap-pct num">
+          {platform === "overview" ? "满格" : usage ? <>{usage.n}{usage.u && <small>{usage.u}</small>}</>
+            : money ? money.sym + money.n : pct == null ? "—" : `${pct}%`}
+        </Slot>
         <Slot k={ident} dir={dir} delay={40} className="cap-sub num">{sub}</Slot>
       </div>
       <Slot k={platform} dir={dir} delay={80} className="cap-logo"><PlatformIcon id={platform} size={20} /></Slot>
       <div className="cap-btns">
-        <button className={`icon-btn${pinned ? " on" : ""}`} aria-pressed={pinned} title={pinned ? "已置顶 · 点一下取消" : "未置顶 · 点一下置顶"} onClick={() => (onPin ?? setPinned)(!pinned)}><PinIcon on={pinned} /></button>
+        <button className={`icon-btn${pinned ? " on" : ""}`} aria-pressed={pinned} aria-label="胶囊置顶" title={pinned ? "已置顶 · 点一下取消" : "未置顶 · 点一下置顶"} onClick={() => (onPin ?? setPinned)(!pinned)}><PinIcon on={pinned} /></button>
         <button className="icon-btn" title="折叠成小圆点" onClick={() => void fold(true)}><FoldIcon /></button>
       </div>
     </div>

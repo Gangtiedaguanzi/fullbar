@@ -3,12 +3,15 @@
 // state=normal|low|critical|fiveh|reset|zero|missing|plus|pro20x|free|enterprise（Codex），
 // claude=normal|pro|max5x|ultra|session|expired|login|missing|backfill（首次全量补读：额度已取到、近几天先出数），
 // read=0..99：首次读取的进度百分比（state=scan、claude=scan|backfill 这些带进度的情景；Antigravity、DeepSeek 后台不给进度），
-// agy=normal|free|ultra|off|unsupported|missing，ds=normal|usd|empty|nokey|missing。
+// agy=normal|free|ultra|off|cached|unsupported|missing，ds=normal|usd|empty|nokey|missing。
 // 欢迎页 / 设置页：welcome=1 显示欢迎页；tools=all|some|mac|loggedin（检测到的工具）；update=1 有新版本（其他取值见 mockUpdate）。
 import { demoParams } from "./params";
 import type { Consent, Setup, CodexSnapshot, DayView, PlatformSnapshot, QuotaSnapshot, Snapshots, SourceId, TaskModel, TaskRow, TasksData, Tok } from "../types";
 import { DAY, HOUR, MIN } from "./format";
 import { fromCodex } from "./view";
+import { mapSources, PLATFORMS, sourceId, SOURCES } from "./platforms";
+import v010Consent from "../consent-v010.json";
+import { version as appVersion } from "../../package.json";
 
 function rng(seed: number) {
   let a = seed;
@@ -142,8 +145,8 @@ export function mockSnapshot(state: MockState = "normal", now = Date.now(), heat
 // 各平台通用（全情景预览加的）：scan 首次读取中，noauth 用户没授权（未开启）
 export type ClaudeMock = "normal" | "pro" | "max5x" | "ultra" | "session" | "expired" | "login" | "missing" | "full" | "out" | "soon" | "error" | "huge" | "scan" | "noauth" | "backfill";
 export const CLAUDE_STATES = ["normal", "pro", "max5x", "ultra", "session", "expired", "login", "missing", "full", "out", "soon", "error", "huge", "scan", "noauth", "backfill"] as const;
-export type AgyMock = "normal" | "free" | "ultra" | "off" | "unsupported" | "missing" | "error" | "scan" | "noauth";
-export const AGY_STATES = ["normal", "free", "ultra", "off", "unsupported", "missing", "error", "scan", "noauth"] as const;
+export const AGY_STATES = ["normal", "free", "ultra", "off", "cached", "unsupported", "missing", "error", "scan", "noauth"] as const;
+export type AgyMock = typeof AGY_STATES[number];
 // keyonly：只填了 API key、没装 DeepSeek Harness（本机没有记录，只有余额）
 export type DsMock = "normal" | "usd" | "empty" | "low" | "nokey" | "missing" | "scan" | "noauth" | "keyonly";
 export const DS_STATES = ["normal", "usd", "empty", "low", "nokey", "missing", "scan", "noauth", "keyonly"] as const;
@@ -186,7 +189,7 @@ export function mockClaude(state: ClaudeMock = "normal", now = Date.now()): Plat
   const plan = huge ? "max 20x · enterprise annual seat (team premium)" : { pro: "pro", max5x: "max 5x", ultra: "ultra", session: "team" }[state as string] ?? "max 20x";
   const base = withSeries({ ...s, plan, latestModel: huge ? "claude-opus-5-5-20261120-extended-thinking-1m-preview" : "claude-opus-5-5" }, today,
     { seed: 99173, ledger: huge ? 180 : 52, median: huge ? 6.5e9 : 2.1e8, activeWeekday: 0.85, activeWeekend: 0.5, today: huge ? 31_906_442_870 : 143_280_114, price: huge ? 1.9 : 0.62, cacheShare: 0.982, partialDay: -1 }, huge ? 98_765 : 61);
-  if (state === "login") return { ...base, quotaState: "login", quotaObservedMs: null };
+  if (state === "login") return { ...base, plan: null, quotaState: "login", quotaObservedMs: null };
   const wk = now + 3 * DAY + 4 * HOUR + 20 * MIN;
   const weekAll = (used: number) => ({ id: "seven_day", label: "本周", usedPercent: used, windowMinutes: 10080, resetsAtMs: wk });
   const session = (used: number) => ({ id: "five_hour", label: "5 小时", usedPercent: used, windowMinutes: 300, resetsAtMs: now + 2 * HOUR + 41 * MIN });
@@ -222,13 +225,19 @@ export function mockAgy(state: AgyMock = "normal", now = Date.now()): PlatformSn
   // 额度汇总里 Gemini 组的窗口：Pro / Ultra 有本周 + 5 小时；免费档只有 5 小时
   const gWeek = (used: number) => ({ id: "weekly", label: "本周", usedPercent: used, windowMinutes: 10080, resetsAtMs: now + 3 * DAY + 6 * HOUR });
   const g5h = (used: number) => ({ id: "five_hour", label: "5 小时", usedPercent: used, windowMinutes: 300, resetsAtMs: now + 42 * MIN });
+  if (state === "cached") return {
+    ...base, quotaState: "not-running", quotaObservedMs: now - DAY,
+    limits: [gWeek(31), { ...g5h(12), resetsAtMs: now - 20 * HOUR }],
+  };
   if (state === "free") return { ...base, plan: "Free", limits: [g5h(61)] };
   if (state === "ultra") return { ...base, plan: "Ultra", limits: [gWeek(7), g5h(2)] };
   if (state === "unsupported") return { ...base, quotaState: "unsupported", quotaObservedMs: null };
   if (state === "error") return { ...base, quotaState: "error", quotaObservedMs: null };
   return {
     ...base,
-    limits: [gWeek(81), g5h(7)],
+    limits: [gWeek(81), g5h(7),
+      { ...gWeek(37), id: "agy_pool_Claude/GPT_weekly", label: "Claude/GPT 本周" },
+      { ...g5h(88), id: "agy_pool_Claude/GPT_five_hour", label: "Claude/GPT 5 小时" }],
   };
 }
 
@@ -260,28 +269,98 @@ function withRead(s: PlatformSnapshot, q: URLSearchParams): PlatformSnapshot {
   return { ...s, progress: [Math.ceil((total * Math.min(100, Math.max(0, r))) / 100), total] };
 }
 
+// 每个读取器对应一组虚构样例。展示顺序和遍历范围始终取自登记表。
+interface Sample {
+  snapshot: (q: URLSearchParams, now: number) => PlatformSnapshot;
+  models: [string, number][];
+  scale: number;
+  count: number;
+  many: number;
+  since: number;
+}
+
+// 浏览器示例：?grok=normal 已授权，?new=grok 初次发现，默认未装。
+function grokInstalled(q: URLSearchParams) {
+  return q.get("new") === "grok" || (q.has("grok") && q.get("grok") !== "missing");
+}
+
+function buddyInstalled(q: URLSearchParams) {
+  return q.get("new") === "workbuddy" || (q.has("workbuddy") && q.get("workbuddy") !== "missing");
+}
+
+const SAMPLES: Record<SourceId, Sample> = {
+  codex: {
+    snapshot: (q, now) => withRead(fromCodex(mockSnapshot(pick(q, "state", CODEX_STATES, "normal"), now, pick(q, "heat", HEAT_STATES, "normal")), now), q),
+    models: [["gpt-6.2-sol", 1.6], ["gpt-6.2-astra", 0.5]],
+    scale: 2.2e7, count: 22, many: 260, since: 38,
+  },
+  claude: {
+    snapshot: (q, now) => withRead(mockClaude(pick(q, "claude", CLAUDE_STATES, "normal"), now), q),
+    models: [["claude-opus-5-5", 1.9], ["claude-sonnet-5-5", 0.8], ["claude-haiku-5-5", 0.2]],
+    scale: 6e7, count: 34, many: 410, since: 29,
+  },
+  agy: {
+    snapshot: (q, now) => mockAgy(pick(q, "agy", AGY_STATES, "normal"), now),
+    models: [["gemini-4-neon", 0.9], ["gemini-4-carbon", 0.3]],
+    scale: 1.2e7, count: 9, many: 95, since: 40,
+  },
+  ds: {
+    snapshot: (q, now) => mockDs(pick(q, "ds", DS_STATES, "normal"), now),
+    models: [["deepseek-flash", 0.12], ["deepseek-v4-pro", 0.5]],
+    scale: 3e6, count: 7, many: 60, since: 17,
+  },
+  grok: {
+    snapshot: (q, now) => {
+      const today = new Date(now);
+      today.setHours(12, 0, 0, 0);
+      const s = blank("grok", "~/.grok/sessions", today, now);
+      s.quotaObservedMs = null;
+      s.quotaState = "unsupported";
+      if (!grokInstalled(q)) return { ...s, status: "missing", days: noDays(today) };
+      if (q.get("grok") === "noauth") return offSnap(s, today);
+      if (q.get("grok") === "scan") return scanSnap(s, today, null);
+      s.latestModel = "grok-build";
+      if (q.get("grok") === "partial") s.status = "partial";
+      return withSeries(s, today, { seed: 27, ledger: 42, median: 700000, activeWeekday: .8, activeWeekend: .3,
+        today: 523140, price: q.get("grok") === "unknown" ? null : .6 }, 11);
+    },
+    models: [["grok-build", .6]], scale: 2e6, count: 11, many: 90, since: 42,
+  },
+  workbuddy: {
+    snapshot: (q, now) => {
+      const today = new Date(now);
+      today.setHours(12, 0, 0, 0);
+      const s = blank("workbuddy", "~/.workbuddy/projects", today, now);
+      s.quotaObservedMs = null;
+      s.quotaState = "unsupported";
+      if (!buddyInstalled(q)) return { ...s, status: "missing", days: noDays(today) };
+      if (q.get("workbuddy") === "noauth") return offSnap(s, today);
+      if (q.get("workbuddy") === "scan") return scanSnap(s, today, null);
+      if (q.get("workbuddy") === "partial") s.status = "partial";
+      s.latestModel = "glm-5";
+      return withSeries(s, today, { seed: 43, ledger: 36, median: 820000, activeWeekday: .77, activeWeekend: .4,
+        today: 358620, price: null, cacheShare: .64 }, 12);
+    },
+    models: [["glm-5", 0], ["MiniMax-M2", 0]], scale: 1e6, count: 12, many: 60, since: 36,
+  },
+};
+
 export function mockSnapshots(q = demoParams(), now = Date.now()): Snapshots {
-  return {
-    codex: withRead(fromCodex(mockSnapshot(pick(q, "state", CODEX_STATES, "normal"), now, pick(q, "heat", HEAT_STATES, "normal")), now), q),
-    claude: withRead(mockClaude(pick(q, "claude", CLAUDE_STATES, "normal"), now), q),
-    agy: mockAgy(pick(q, "agy", AGY_STATES, "normal"), now),
-    ds: mockDs(pick(q, "ds", DS_STATES, "normal"), now),
-  };
+  return mapSources(id => SAMPLES[id].snapshot(q, now));
 }
 
 // ---------- 任务页示例数据（项目名、id 全部虚构） ----------
 const PROJECTS = ["demo-app", "notes-site", "data-pipeline", "photo-tools", "blog", "api-gateway", "ml-playground", "cli-helper", "", "design-kit"];
-const TASK_MODELS: Record<SourceId, [string, number][]> = {
-  codex: [["gpt-6.2-sol", 1.6], ["gpt-6.2-astra", 0.5]],
-  claude: [["claude-opus-5-5", 1.9], ["claude-sonnet-5-5", 0.8], ["claude-haiku-5-5", 0.2]],
-  agy: [["gemini-4-neon", 0.9], ["gemini-4-carbon", 0.3]],
-  ds: [["deepseek-flash", 0.12], ["deepseek-v4-pro", 0.5]],
-};
-const TASK_SCALE: Record<SourceId, number> = { codex: 2.2e7, claude: 6e7, agy: 1.2e7, ds: 3e6 };
+const stateKey = (id: SourceId) => id === "codex" ? "state" : id;
+const param = (q: URLSearchParams, id: SourceId) => q.get(stateKey(id));
 
-/** 各平台在示例参数里是不是"没有任务"（没找到、没授权、首次读取中） */
-const PARAM_KEY: Record<SourceId, string> = { codex: "state", claude: "claude", agy: "agy", ds: "ds" };
-const noTasks = (q: URLSearchParams, p: SourceId) => ["missing", "noauth", "scan", "start", "keyonly", "backfill"].includes(q.get(PARAM_KEY[p]) ?? "");
+/** noauth 只设置示例的初始授权，之后在设置中开启时仍能显示样本。 */
+export function demoDataParams() {
+  const q = demoParams();
+  for (const id of SOURCES) if (param(q, id) === "noauth") q.set(stateKey(id), "normal");
+  return q;
+}
+const noTasks = (q: URLSearchParams, p: SourceId) => ["missing", "noauth", "scan", "start", "keyonly", "backfill"].includes(param(q, p) ?? "");
 const LONG_PROJECT = "an-extremely-long-project-folder-name-for-overflow-checks-2026";
 
 /** tasks=many：每个平台几百个任务、个别项目名很长，Codex / Claude 是 huge 时 token 也放大 */
@@ -290,56 +369,77 @@ export function mockTasks(now = Date.now(), q = demoParams()): TasksData {
   const hex = () => Array.from({ length: 32 }, () => "0123456789abcdef"[Math.floor(r() * 16)]).join("");
   const tasks: TaskRow[] = [];
   const many = q.get("tasks") === "many";
-  const counts: Record<SourceId, number> = many ? { codex: 260, claude: 410, agy: 95, ds: 60 } : { codex: 22, claude: 34, agy: 9, ds: 7 };
-  for (const p of (["codex", "claude", "agy", "ds"] as SourceId[]).filter(p => !noTasks(q, p))) {
-    const scale = TASK_SCALE[p] * (q.get(PARAM_KEY[p]) === "huge" ? 400 : 1);
-    for (let i = 0; i < counts[p]; i++) {
+  for (const p of SOURCES) {
+    if (noTasks(q, p) || (p === "grok" && !grokInstalled(q)) || (p === "workbuddy" && !buddyInstalled(q))) continue;
+    const sample = SAMPLES[p];
+    const scale = sample.scale * (param(q, p) === "huge" ? 400 : 1);
+    for (let i = 0; i < (many ? sample.many : sample.count); i++) {
       const start = now - Math.pow(r(), 1.6) * 40 * DAY - r() * 3 * HOUR;
       const dur = (0.1 + r() * r() * 30) * HOUR;
       const big = scale * Math.pow(r(), 2.2) * (r() < 0.08 ? 12 : 1) + 2e5;
-      const ms = TASK_MODELS[p];
+      const ms = sample.models;
       const n = r() < 0.55 ? 1 : Math.min(ms.length, 2 + (r() < 0.3 ? 1 : 0));
       let left = big;
       const models: TaskModel[] = ms.slice(0, n).map(([model, price], k) => {
         const part = k === n - 1 ? left : left * (0.55 + r() * 0.35);
         left -= part;
         const tok = split(Math.round(part), p === "ds" ? 0.9 : 0.95);
-        const priced = !(p === "agy" && model === "gemini-4-carbon");
+        const priced = p !== "workbuddy" && !(p === "agy" && model === "gemini-4-carbon") && !(p === "grok" && q.get("grok") === "unknown");
         return { model, tok, cost: priced ? (part / 1e6) * price : 0, unpriced: priced ? 0 : Math.round(part) };
       });
       tasks.push({ platform: p, id: hex(), project: many && i % 37 === 3 ? LONG_PROJECT : PROJECTS[Math.floor(r() * PROJECTS.length)], firstMs: start, lastMs: Math.min(now - 2 * MIN, start + dur), models });
     }
   }
   const d = (n: number) => key(new Date(now - n * DAY));
-  return { tasks, since: { codex: d(38), claude: d(29), agy: d(40), ds: d(17) } };
+  return { tasks, since: mapSources(id => d(SAMPLES[id].since)) };
 }
 
 /** update=1 有新版本；update=checking | latest | unreachable | failed | move | downloading 是设置页"版本"一行的其他样子 */
 function mockUpdate(p: string | null): Setup["update"] {
   if (p === null) return { state: "idle", version: null };
   if (p === "checking" || p === "latest" || p === "unreachable") return { state: p, version: null };
-  if (p === "failed" || p === "move" || p === "downloading") return { state: p, version: "0.2.0" };
-  return { state: "available", version: "0.2.0" };
+  if (p === "failed" || p === "move" || p === "downloading") return { state: p, version: appVersion };
+  return { state: "available", version: appVersion };
 }
 
-const ALL_ON: Consent = { codex: true, claude: true, claudeQuota: true, agy: true, agyQuota: true, ds: true, dsBalance: true, dsHarnessKey: true, updates: true };
+// 和后端一样，只有 0.1.0 已有的开关预选。新增平台默认不授权。
+const DEFAULTS: Consent = { ...mapSources(() => false), ...v010Consent };
 
 /** 欢迎页 / 设置页的示例：检测到的工具、授权、版本（全部虚构） */
 export function mockSetup(): Setup {
   const q = demoParams();
   const t = q.get("tools") ?? "all";
-  const tools = t === "some"
-    ? { codex: true, claude: true, claudeCli: false, claudeLogin: false, agy: false, ds: false, dsHarnessKey: false }
-    : { codex: true, claude: true, claudeCli: true, claudeLogin: t === "mac" ? null : t === "loggedin", agy: true, ds: true, dsHarnessKey: true };
+  const tools = {
+    ...mapSources(id => t !== "some" || id === "codex" || id === "claude"),
+    grok: t !== "some" && grokInstalled(q),
+    workbuddy: t !== "some" && buddyInstalled(q),
+    claudeCli: t !== "some",
+    claudeLogin: t === "mac" ? null : t === "loggedin",
+    dsHarnessKey: t !== "some",
+  };
+  const pending = sourceId(q.get("new"));
+  const pendingPlatforms = pending && tools[pending] && !q.has("welcome") ? [pending] : [];
+  const defaults = { ...DEFAULTS };
+  for (const id of SOURCES) {
+    if (!tools[id] || pendingPlatforms.includes(id) || param(q, id) === "noauth") {
+      defaults[id] = false;
+      const quota = PLATFORMS[id].quota;
+      if (quota) defaults[quota] = false;
+      if (id === "ds") defaults.dsHarnessKey = false;
+    }
+  }
+  const update = mockUpdate(q.get("update"));
   return {
-    // 某个平台是 noauth（没授权）：授权里把它关掉，"开启"按钮才对得上
-    consent: q.has("welcome") ? null : { ...ALL_ON, dsHarnessKey: false, ...Object.fromEntries((Object.keys(PARAM_KEY) as SourceId[]).filter(p => q.get(PARAM_KEY[p]) === "noauth").map(p => [p, false])) },
-    defaults: ALL_ON,
+    pendingPlatforms,
+    consent: q.has("welcome") ? null : { ...defaults, dsHarnessKey: false,
+      workbuddy: tools.workbuddy && pending !== "workbuddy" && q.get("workbuddy") !== "noauth",
+      grok: tools.grok && pending !== "grok" && q.get("grok") !== "noauth" },
+    defaults,
     tools,
     autostart: !q.has("welcome"),
     claudeRenew: true,
     connect: "idle",
-    version: "0.1.0",
-    update: mockUpdate(q.get("update")),
+    version: update.version ? "0.1.0" : appVersion,
+    update,
   };
 }

@@ -2,18 +2,21 @@
 
 ## Reporting / 报告漏洞
 
-Please report vulnerabilities privately through GitHub: **Security → Report a vulnerability** on this repository. Don't include real credentials, tokens or personal session logs in the report.
+Please use **Security → Report a vulnerability** on this repository to report an issue privately. Include the version, OS and steps using synthetic data. Leave out credentials, tokens, personal logs, account details and screenshots containing private data.
 
-请通过本仓库的 **Security → Report a vulnerability** 私下报告，不要在报告里附真实的凭据、令牌或个人会话记录。
+请通过本仓库的 **Security → Report a vulnerability** 私下报告漏洞。提供版本、系统和使用虚构数据的复现步骤即可。请勿附真实密钥、登录信息、会话记录或含私人信息的截图。
 
-## Design / 设计边界
+## Data and permissions / 数据与权限
 
-- No server, no account, no telemetry. Everything stays in the app's per-user data folder.
-- Session logs of other tools are opened read-only in shared mode; only metadata (time, model, token counts, session id, working-folder name) is extracted. Conversation content and titles are never stored or displayed.
-- Network access is limited to the items the user enables on first launch: Anthropic's usage endpoint with Claude Code's existing login, DeepSeek's balance endpoint with the user's key, Antigravity's local service, and GitHub for update checks.
-- Credentials are used in memory only and never written to logs or the app's data. A pasted DeepSeek key is stored in the OS credential store (Windows Credential Manager / macOS Keychain).
-- Update packages are verified with the public key in `src-tauri/tauri.conf.json`. Installers are not code-signed yet (see README).
+- FullBar has no account service, telemetry or cloud sync. Settings and usage records stay on this computer. Other tools' usage logs are opened read-only. The ledger stores metadata such as timestamps, token counts, model names, session IDs and working folder names. It excludes conversation bodies and titles.
+- Visibility and data access have separate controls. Hiding a tool leaves previously granted access in effect. Turn off its recording and quota permissions to stop those operations. Local tool detection is separate from permission to read usage.
+- Codex, Grok Build and WorkBuddy usage comes from local records. Antigravity quota checks use its local service. Claude quota checks use the existing Claude Code login at `api.anthropic.com`. The Claude CLI handles sign-in and optional background renewal.
+- DeepSeek balance checks use `api.deepseek.com`. A manually saved key goes into Windows Credential Manager or macOS Keychain. Reading a Harness key requires separate permission. An environment variable can also supply the key.
+- Manual subscription queries send the relevant key only to the selected provider, MiniMax (`api.minimax.cn`) or Zhipu (`open.bigmodel.cn`). These keys are held in memory and cleared independently on disconnect or when FullBar exits.
+- Update checks contact GitHub. The app verifies downloaded updates with the public key configured in `src-tauri/tauri.conf.json`. This is separate from OS publisher signing.
+
+隐藏平台后，原有读取授权仍然有效。要停止读取，请在设置中关闭对应的「记录」和「额度」。手动查询 MiniMax 和智谱订阅时，密钥只发送给对应服务，断开该项或退出程序后清除。手动保存的 DeepSeek 密钥存放在系统凭据管理器或钥匙串。各项数据来源和联网范围见 [README](README.md)。
 
 ## Before publishing / 发布前
 
-Run `npm run audit:public -- --history`, `npm audit` and `cargo audit`, and review new images and commit authors by hand.
+Run `npm run audit:public`, `npm audit` and `cargo audit`. Review new images and commit authors manually. In a clone containing public history only, include `npm run audit:public -- --history`.

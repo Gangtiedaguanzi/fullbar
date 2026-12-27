@@ -41,6 +41,8 @@ pub struct BackdropMsg {
 }
 
 /// 壁纸的填充方式（和系统"选择契合度"一致）
+/// 只有 Windows 的 System::spec_for 会构造完整的模式集合，其他平台只用合成样例测试绘制。
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fit {
     Fill,

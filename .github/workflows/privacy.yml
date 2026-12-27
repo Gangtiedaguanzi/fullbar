@@ -1,0 +1,42 @@
+# 隐私审计：每次推到 main、每个 PR 都扫一遍当前文件（key、私钥、个人路径、邮箱），
+# 推送时再查这次推上来的提交的作者 / 提交者邮箱和提交说明。只用 Linux，几十秒。
+# Check（编译检查）只在 PR 和手动时跑，所以这一步单独放在这里。
+name: Privacy audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    # 只在公开仓库跑。私有开发仓库本来就放着内部文件（internal/ 里有本机路径），不适用这套检查
+    if: github.repository == 'Gangtiedaguanzi/fullbar'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Files
+        run: node scripts/audit-public.mjs
+
+      - name: Commit authors and messages (push only)
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            node scripts/audit-public.mjs --authors "$BEFORE..$GITHUB_SHA"
+          else
+            node scripts/audit-public.mjs --authors "$GITHUB_SHA" -1
+          fi

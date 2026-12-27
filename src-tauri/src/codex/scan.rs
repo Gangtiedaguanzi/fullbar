@@ -157,7 +157,7 @@ impl Scanner {
         let n = files.len();
         for (i, f) in files.iter().enumerate() {
             // 首次读取很长（可能一两分钟）：用户中途在设置里关掉 Codex 就停（按文件停，账本里的偏移仍然一致）
-            if !crate::common::consent::get().codex && crate::common::consent::decided() {
+            if crate::common::consent::revoked("codex") {
                 break;
             }
             match self.ingest(f, cov_ms) {
@@ -215,15 +215,12 @@ impl Scanner {
             return self.ingest_zst(f, cov_ms);
         }
         let mut fs = match self.ledger.files.get(&f.name).cloned() {
-            Some(s) if s.size == f.size && s.mtime_ms == f.mtime_ms => return Ok(false),
-            Some(mut s) if s.old_format => {
-                s.size = f.size;
-                s.mtime_ms = f.mtime_ms;
-                self.ledger.files.insert(f.name.clone(), s);
-                return Ok(true);
-            }
+            // 旧账本在文件头尚未写完时可能永久标错格式。旧标记的 offset 指向末尾，
+            // 升级后复核一次。复核过的未知格式保持 offset=0，文件变化时仍会重新识别。
+            Some(s) if s.size == f.size && s.mtime_ms == f.mtime_ms && !(s.old_format && s.offset > 0) => return Ok(false),
+            Some(s) if s.old_format => self.init_file(f, cov_ms)?,
             Some(mut s) => {
-                if f.size < s.offset {
+                if f.size <= s.offset {
                     // 文件被截断或重写：从头再读，累计值去重保证不重复计数
                     s.offset = 0;
                     s.prev = None;
@@ -300,7 +297,6 @@ impl Scanner {
         let mut fs = FileState { mtime_ms: f.mtime_ms, ..Default::default() };
         if parse::ts_of(&read_head(&f.path, 200)?).is_none() {
             fs.old_format = true;
-            fs.offset = f.size;
             fs.thread = f.name.clone();
             return Ok(fs);
         }
@@ -682,6 +678,57 @@ mod tests {
         write_zst(&file, &lines);
         sc.scan_once(now, |_, _, _| {});
         assert_eq!(day_total(&sc.ledger), 195);
+    }
+
+    #[test]
+    fn plan_changes_after_empty_file_and_rewritten_record_without_double_counting() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".codex");
+        let now = Utc::now().timestamp_millis();
+        let t = now - 60_000;
+        let path = home.join("sessions").join(format!("rollout-2026-01-02T03-04-05-{TID}.jsonl"));
+        let mut sc = Scanner::new(home, Ledger::new(), Throttle::unlimited());
+        let plan = |s: &Scanner| crate::codex::build_snapshot(&s.ledger, "ready", "", None, None, 0, now).plan;
+        write(&path, &[], false);
+        sc.scan_once(now, |_, _, _| {});
+        let plus = count(t, (50, 0, 5), (50, 0, 5));
+        write(&path, &[meta(t), plus], true);
+        sc.scan_once(now, |_, _, _| {});
+        assert_eq!(plan(&sc).as_deref(), Some("plus"));
+        let pro = count(t + 1, (60, 0, 6), (10, 0, 1)).replace("plus", "pro");
+        write(&path, std::slice::from_ref(&pro), true);
+        sc.scan_once(now, |_, _, _| {});
+        assert_eq!(plan(&sc).as_deref(), Some("pro"));
+        // 原位等长重写，随后再收到较旧的事件。模拟系统已经观察到 mtime 变化。
+        let text = fs::read_to_string(&path).unwrap().replace(&pro, &pro.replace(r#""pro""#, r#""edu""#));
+        fs::write(&path, text).unwrap();
+        sc.ledger.files.values_mut().next().unwrap().mtime_ms -= 1;
+        sc.scan_once(now, |_, _, _| {});
+        assert_eq!(plan(&sc).as_deref(), Some("edu"));
+        write(&path, &[count(t, (50, 0, 5), (50, 0, 5))], true);
+        sc.scan_once(now, |_, _, _| {});
+        assert_eq!(plan(&sc).as_deref(), Some("edu"));
+        assert_eq!(day_total(&sc.ledger), 66);
+    }
+
+    #[test]
+    fn repairs_a_persisted_old_format_flag_without_another_file_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".codex");
+        let path = home.join("sessions").join(format!("rollout-2026-01-02T03-04-05-{TID}.jsonl"));
+        let t = Utc::now().timestamp_millis() - 2000;
+        write(&path, &[meta(t), count(t, (30, 0, 3), (30, 0, 3)).replace("plus", "pro")], false);
+        let mut sc = Scanner::new(home, Ledger::new(), Throttle::unlimited());
+        sc.scan_once(t, |_, _, _| {});
+        let fs = sc.ledger.files.values_mut().next().unwrap();
+        fs.old_format = true;
+        fs.offset = fs.size;
+        sc.ledger.quota = None;
+        sc.ledger = serde_json::from_slice(&serde_json::to_vec(&sc.ledger).unwrap()).unwrap();
+        assert!(sc.scan_once(t, |_, _, _| {}).changed);
+        assert_eq!(sc.ledger.quota.as_ref().unwrap().plan_type.as_deref(), Some("pro"));
+        assert_eq!(day_total(&sc.ledger), 33);
+        assert!(!sc.scan_once(t, |_, _, _| {}).changed);
     }
 
     #[test]
