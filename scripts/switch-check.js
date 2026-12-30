@@ -219,6 +219,7 @@
     ["任务很多 · 两个平台", "state=plus&claude=pro&agy=missing&ds=missing&tasks=many"],
     ["五个平台 · Grok 用量 / 可滚动总览和设置", "state=normal&claude=normal&agy=normal&ds=normal&grok=normal&mac=1"],
     ["Antigravity 上次读数 · 未同步", "state=normal&claude=normal&agy=cached&ds=missing"],
+    ["八个平台 · ZCode / MiniMax Code", "state=fiveh&claude=normal&agy=normal&ds=normal&grok=normal&workbuddy=normal&zcode=normal&minimax=normal&mac=1"],
     ["六个平台 · WorkBuddy / 国内订阅", "state=fiveh&claude=normal&agy=normal&ds=normal&grok=normal&workbuddy=normal&mac=1"],
   ];
   const themes = opt.themes ?? (opt.quick ? ["dark"] : ["dark", "light"]);

@@ -1,5 +1,18 @@
 //! 各平台共用的部分：token 计数、低负载读文件、逐日账本、快照、后台服务、联网、账本导入。
 
+/// 只保留工作目录末段，根目录与 URL 不作为项目名。
+pub fn project_leaf(path: &str) -> &str {
+    let path = path.trim().trim_end_matches(['/', '\\']);
+    let Some((parent, name)) = path.rsplit_once(['/', '\\']) else { return "" };
+    if path.contains("://") || ["/home", "/Users"].contains(&parent)
+        || parent.get(1..).is_some_and(|p| p.eq_ignore_ascii_case(":\\Users") || p.eq_ignore_ascii_case(":/Users"))
+        || matches!(name, "." | "..") || name.len() > 255 || name.contains(':') || name.chars().any(char::is_control)
+    {
+        return "";
+    }
+    name
+}
+
 pub mod consent;
 pub mod days;
 pub mod import;

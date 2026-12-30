@@ -7,6 +7,10 @@
 
 The provider names and logos in `src/assets/logos/` (Codex, Claude, Antigravity, DeepSeek) belong to their owners and are used only to identify the supported tools. This project is not affiliated with or endorsed by OpenAI, Anthropic, Google or DeepSeek.
 
+## Client metadata formats
+
+FullBar reads selected metadata columns using its existing SQLite dependency. The format references are [ZCode's session schema](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/packages/adapters/src/storage/session-store/schema.baseline.sql), [ZCode's token definitions](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/design/v2/model/token-usage.md) and [MiniMax Code's usage schema](https://github.com/MiniMax-AI/minimax-code/blob/main/packages/local-runtime-v2/src/infra/db/schema/usage.ts). The [CC Switch session importers](https://github.com/farion1231/cc-switch/tree/main/src-tauri/src/services) and [tokscale's WorkBuddy examples](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/sessions/workbuddy.rs) provided compatibility references. No vendor executable, client library, or brand artwork is bundled for these two integrations. The Z and M tiles use generic letters.
+
 ## Quota and local usage integrations
 
 - [wb-token-meter](https://github.com/FightZhanAng/wb-token-meter/blob/39eb48d0b739fcb39c75922cfea6863e2c173c92/src/shared/collector.ts) — WorkBuddy usage fields and parent/subagent layout adapted to the local Rust ledger. No session titles, credit database or login integration.

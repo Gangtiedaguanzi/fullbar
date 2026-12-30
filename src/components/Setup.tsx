@@ -6,6 +6,7 @@ import { useIndicator } from "./Motion";
 import { PLATFORM_NAME, PLATFORMS, SOURCES } from "../lib/platforms";
 import type { Consent, Desktop, Setup, SourceId } from "../types";
 import { PlatformIcon } from "./PlatformIcon";
+import type { AgentId } from "../lib/subscriptions";
 import { PlanUsage } from "./PlanUsage";
 
 // 欢迎页（首次启动）和设置页共用的授权清单。界面只放名字、开关和状态词；读什么、连哪个网址都在悬停提示里。
@@ -21,7 +22,7 @@ export function Switch({ on, onChange, label, tip, disabled, locked }: { on: boo
 }
 
 const TIP = {
-  usageCol: "读本机的会话记录，算用量和成本\n只取时间、模型、token 数，不读对话内容，不联网",
+  usageCol: "读本机的会话记录，算用量和成本\n仅取时间、模型、用量、会话标识和项目名，不联网",
   quotaCol: "额度、余额：要读登录信息或连官方接口",
   dsHarnessKey: "从 ~/.dsh/.credentials.yaml 只取 DEEPSEEK_API_KEY 这一项\n只在内存里用，不另存；面板里粘贴的 key 优先",
   updates: "启动时及每 12 小时从 github.com 检查更新\n关闭后仍可手动检查",
@@ -186,7 +187,7 @@ function IdleSeg({ value }: { value: Desktop["idleMinutes"] }) {
 }
 
 /** 设置：和欢迎页同一张清单，改了立即生效 */
-export function SettingsPage({ setup, hidden, desktop = DEFAULT_DESKTOP, open = true }: { setup: Setup; hidden: SourceId[]; desktop?: Desktop; open?: boolean }) {
+export function SettingsPage({ setup, hidden, desktop = DEFAULT_DESKTOP, open = true, focusPlan }: { focusPlan?: AgentId; setup: Setup; hidden: SourceId[]; desktop?: Desktop; open?: boolean }) {
   const c = setup.consent ?? setup.defaults;
   const save = (n: Consent, key: keyof Consent) => void saveConsent(n, undefined, [], key);
   const u = setup.update;
@@ -196,7 +197,7 @@ export function SettingsPage({ setup, hidden, desktop = DEFAULT_DESKTOP, open = 
   return (
     <section className="settings" aria-label="设置">
       <ConsentList setup={setup} value={c} onChange={save} hidden={hidden} />
-      <PlanUsage open={open} />
+      <PlanUsage open={open} focus={focusPlan} />
       <div className="cl">
         <PlainRow label="桌面胶囊" tip={capTip} hint={mac ? "访达重开 FullBar" : undefined}>
           <Switch label="桌面胶囊" tip={capTip} on={desktop.capsuleVisible} onChange={v => void setDesktop("capsuleVisible", v)} />

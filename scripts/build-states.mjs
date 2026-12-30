@@ -9,7 +9,11 @@ const app = Buffer.from(readFileSync(src, "utf8"), "utf8").toString("base64");
 
 /** [分组, [标签, 参数, 看什么]] */
 const GROUPS = [
-  ["0.2.0 · 国内客户端与订阅", [
+  ["0.2.1 · 国内客户端与订阅", [
+    ["双订阅 · 无本机记录", "state=missing&claude=missing&agy=missing&ds=missing&zcode=plan&minimax=plan&tab=overview&cap=zcode", "两档余量分开显示，隐藏任务入口"],
+    ["八平台总览", "workbuddy=normal&grok=normal&zcode=normal&minimax=normal&tab=overview", "两项订阅均为示例，记录分开计入"],
+    ["智谱 ZCode", "zcode=normal&tab=zcode&cap=zcode", "本机用量、5 小时和本周"],
+    ["MiniMax Code", "minimax=normal&tab=minimax&cap=minimax", "本机用量、5 小时和本周"],
     ["六平台总览", "workbuddy=normal&grok=normal&tab=overview&mac=1", "快切、胶囊和任务均可切换到 WorkBuddy"],
     ["额度分组与消耗", "workbuddy=normal&grok=normal&tab=agy&cap=agy", "胶囊仍用 Gemini，悬停百分比查看各窗口速度"],
     ["国内订阅", "workbuddy=normal&grok=normal&tab=settings", "点击 MiniMax 或智谱 GLM 的查询，只使用内置示例"],

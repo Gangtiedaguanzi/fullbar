@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{atomic::AtomicBool, Arc, LazyLock};
 
 use crate::common::service::Source;
-use crate::{agy, claude, codex, ds, grok, workbuddy};
+use crate::{agent_db, agy, claude, codex, ds, grok, workbuddy};
 
 #[derive(serde::Deserialize)]
 struct Entry<'a> {
@@ -56,6 +56,16 @@ impl Platform {
                 installed: grok::installed,
                 create: |path, _| Box::new(grok::GrokSource::new(path)),
             },
+            "zcode" => Self {
+                id, quota,
+                installed: || agent_db::Kind::ZCode.installed(),
+                create: |path, _| Box::new(agent_db::AgentDb::new(agent_db::Kind::ZCode, path)),
+            },
+            "minimax" => Self {
+                id, quota,
+                installed: || agent_db::Kind::MiniMax.installed(),
+                create: |path, _| Box::new(agent_db::AgentDb::new(agent_db::Kind::MiniMax, path)),
+            },
             "workbuddy" => Self {
                 id, quota,
                 installed: workbuddy::installed,
@@ -88,6 +98,8 @@ mod tests {
             ("ds", "ds-ledger.json".into(), Some("dsBalance")),
             ("grok", "grok-ledger.json".into(), None),
             ("workbuddy", "workbuddy-ledger.json".into(), None),
+            ("zcode", "zcode-ledger.json".into(), None),
+            ("minimax", "minimax-ledger.json".into(), None),
         ]);
     }
 }

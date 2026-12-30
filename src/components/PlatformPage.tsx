@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { LimitView, PlatformView } from "../lib/view";
+import { isAgent, type AgentId } from "../lib/subscriptions";
 import { cacheHit } from "../lib/insights";
 import { agyLastReading, BALANCE_LOW, balanceLevel, CODEX_REFRESH_HOW, levelWord, QUOTA_STATE_LABEL, QUOTA_STATE_TIP, quotaLevel, readPct, stateLabel, tokTotal } from "../lib/view";
 import { PLATFORMS, PLATFORM_NAME } from "../lib/platforms";
@@ -21,7 +22,7 @@ export const TokNum = ({ t }: { t: Tok | null }) => {
 
 export function breakdown(t: Tok | null, since?: string) {
   if (!t) return undefined;
-  return `${since ? since + " · " : ""}命中 ${cacheHit(t) ?? "—"}\n读 ${tokStr(t.cr)} · 写 ${tokStr(t.cw)} · 入 ${tokStr(t.inp)} · 出 ${tokStr(t.out)}`;
+  return `${since ? since + " · " : ""}命中 ${cacheHit(t) ?? "—"}${t.cacheMissing ? " · 缺项未报告" : ""}\n读 ${(t.cacheMissing ?? 0) & 1 ? "—" : tokStr(t.cr)} · 写 ${(t.cacheMissing ?? 0) & 2 ? "—" : tokStr(t.cw)} · 入 ${tokStr(t.inp)} · 出 ${tokStr(t.out)}`;
 }
 
 const fill = (rem: number) => (rem > 0 ? Math.max(rem, 3) : 0);
@@ -115,7 +116,7 @@ function QuotaHero({ v }: { v: PlatformView }) {
     // Codex 的 loading 只表示日志里没有额度记录（企业版没有额度窗口，或还没用过），读完了就不是"正在读取"
     const reading = v.scanning || (state === "loading" && id !== "codex");
     // 首次读取有进度时（Codex 按文件数、Claude 补读按 MB）带上百分比，和胶囊、总览卡一致
-    const word = state === "ok" || state === "loading" ? (reading ? (v.scanning ? fProgress(v.progress) : "正在读取") : "暂无额度") : stateLabel(id, state);
+    const word = isAgent(id) && v.unlimitedCredits ? "不限" : state === "ok" || state === "loading" ? (reading ? (v.scanning ? fProgress(v.progress) : "正在读取") : "暂无额度") : stateLabel(id, state);
     const none = !reading && id === "codex" ? "本机日志里还没有额度记录\n用一次 Codex 后出现；部分账户类型没有额度限制" : null;
     const tip = [QUOTA_STATE_TIP[id]?.[state], none, readPct(v) != null ? "正在读取本机日志，读完自动显示" : null, PLATFORMS[id].quotaSourceTip].filter(Boolean).join("\n");
     return (
@@ -186,7 +187,7 @@ export function Stats({ v, tips }: { v: PlatformView; tips?: { d1?: string; d30?
   }
   return (
     <div className="stats" data-block="stats">
-      <div className="stat" data-tip={tips?.d1 ?? breakdown(v.d1, "从今天 00:00 起")}><span className="k">今天{cacheHit(v.d1) && <span data-tip="缓存命中率 = 读取 ÷（输入 + 写入 + 读取）"> · 命中 {cacheHit(v.d1)}</span>}</span><span className="v num"><TokNum t={v.d1} /></span></div>
+      <div className="stat" data-tip={tips?.d1 ?? breakdown(v.d1, "从今天 00:00 起")}><span className="k">今天{v.d1 && v.d1.inp + v.d1.cr + v.d1.cw > 0 && <span data-tip={cacheHit(v.d1) ? "缓存命中率 = 读取 ÷（输入 + 写入 + 读取）" : "部分记录未报告缓存读取量"}> · 命中 {cacheHit(v.d1) ?? "—"}</span>}</span><span className="v num"><TokNum t={v.d1} /></span></div>
       <div className="stat" data-tip={tips?.d30 ?? breakdown(v.d30, v.d30Since ? `从 ${fMD(parseDay(v.d30Since))} 起` : undefined)}><span className="k">近 30 天</span><span className="v num"><TokNum t={v.d30} /></span></div>
       {progress ?? <div className="stat" data-tip={tips?.all ?? breakdown(v.all, v.allSinceMs ? `从 ${fMD(new Date(v.allSinceMs))} 起` : undefined)}><span className="k">累计</span><span className="v num"><TokNum t={v.all} /></span></div>}
     </div>
@@ -442,24 +443,27 @@ function UsageHero({ v }: { v: PlatformView }) {
   );
 }
 
-export function PlatformPage({ v, taskCount, onTasks }: { v: PlatformView; taskCount?: number | null; onTasks?: () => void }): ReactNode {
+export function PlatformPage({ v, taskCount, onTasks, onPlan }: { onPlan?: (id: AgentId) => void; v: PlatformView; taskCount?: number | null; onTasks?: () => void }): ReactNode {
   const id = sid(v);
   const tl: TaskLink = { count: taskCount ?? null, open: onTasks, reading: taskCount === 0 && v.scanning };
   const rows = accountRows(v, tl);
   if (id === "ds") return <DeepSeekPage key={v.quotaState === "off" ? "off" : "enabled"} v={v} tl={tl} />;
-  if (!v.found && !(id === "agy" && v.primary)) return <NotFound id={id} />;
+  if (!v.found && !(id === "agy" && v.primary) && !(isAgent(id) && v.plan)) return <NotFound id={id} />;
+  const hasPlan = isAgent(id) && !!v.plan;
+  if (isAgent(id)) {
+    rows.unshift(["订阅", <button className="link-btn" onClick={() => onPlan?.(id)}>{hasPlan ? "管理" : "连接"} ›</button>, PLATFORMS[id].quotaTip]);
+  }
   return (
     <>
       <div className="top" data-n={quotaCount(v)}>
         <div className="qcol" data-block="quota">
-          {PLATFORMS[id].quota ? <QuotaHero v={v} /> : <UsageHero v={v} />}
+          {PLATFORMS[id].quota || hasPlan ? <QuotaHero v={v} /> : <UsageHero v={v} />}
         </div>
-        {PLATFORMS[id].quota ? <AccountCard {...planInfo(v)} rows={rows} />
+        {PLATFORMS[id].quota || hasPlan ? <AccountCard {...planInfo(v)} rows={rows} />
           : <AccountCard title="来源" plan={PLATFORM_NAME[id]} planTip={PLATFORMS[id].usageTip} rows={rows} />}
-        <div className="rule" />
-        <Stats v={v} />
+        {!v.balanceOnly && <><div className="rule" /><Stats v={v} /></>}
       </div>
-      <Lower v={v} />
+      {v.balanceOnly ? <section className="empty-state"><EmptyIcon kind="search" /><h4>仅显示订阅余量</h4></section> : <Lower v={v} />}
     </>
   );
 }

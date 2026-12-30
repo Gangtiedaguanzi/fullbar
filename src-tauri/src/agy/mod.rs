@@ -77,7 +77,7 @@ fn read_file(l: &mut DayLedger, th: &mut Throttle, f: &FileInfo, start: u64, lim
             let Some(ts) = s.created_at.as_deref().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|d| d.timestamp_millis()) else {
                 return true;
             };
-            let tok = Tok { inp: s.input_tokens.unwrap_or(0), cr: s.cache_read_tokens.unwrap_or(0), out: s.output_tokens.unwrap_or(0), ..Default::default() };
+            let tok = Tok { inp: s.input_tokens.unwrap_or(0), cr: s.cache_read_tokens.unwrap_or(0), cache_missing: crate::common::tok::cache_mask(s.cache_read_tokens, None), out: s.output_tokens.unwrap_or(0), ..Default::default() };
             let key = match s.step_index {
                 Some(i) => format!("{cid}:{i}"),
                 None => format!("{cid}:{}", s.created_at.as_deref().unwrap_or("")),

@@ -12,6 +12,7 @@ mod ds;
 mod devdump;
 mod desktop;
 mod grok;
+mod agent_db;
 mod workbuddy;
 // Mac 的全屏判断；纯计算部分各平台都跑测试
 #[cfg(any(target_os = "macos", test))]
@@ -1543,6 +1544,17 @@ struct MenuSelection {
     last: Option<u8>,
 }
 
+impl MenuSelection {
+    fn select(&mut self, panel: bool, platform: String, alternate: bool, sample: Option<u8>, other: Option<u8>) {
+        // 胶囊隐藏后面板接管。只保留仍有效的手选档位，每次都取当前读数。
+        let keep = panel && self.platform == platform && self.alternate
+            && sample.is_some() && other.is_some();
+        self.platform = platform;
+        self.alternate = keep || (!panel && alternate && sample.is_some());
+        self.sample = if keep { other } else { sample };
+    }
+}
+
 fn update_menu(app: &AppHandle) {
     if !cfg!(target_os = "macos") { return; }
     let st = app.state::<AppState>();
@@ -1553,6 +1565,7 @@ fn update_menu(app: &AppHandle) {
     let enabled = st.settings.lock().is_ok_and(|s| s.desktop.menu_percent && !s.hidden_platforms.contains(&id));
     let pct = if !enabled { None }
         else if native_demo(app) { sample.filter(|v| *v <= 100) }
+        else if matches!(id.as_str(), "zcode" | "minimax") { plans::menu_remaining(&id, alternate, now_ms()) }
         else if consent::get().quota(&id) && consent::get().usage(&id) {
             st.service(&id).and_then(|s| s.menu_remaining(alternate, now_ms()))
         } else { None };
@@ -1565,17 +1578,14 @@ fn update_menu(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn set_menu_selection(app: AppHandle, window: WebviewWindow, platform: String, alternate: bool, sample: Option<u8>) {
+fn set_menu_selection(app: AppHandle, window: WebviewWindow, platform: String, alternate: bool,
+    sample: Option<u8>, alternate_sample: Option<u8>) {
     if !cfg!(target_os = "macos") { return; }
     let Some(st) = app.try_state::<AppState>() else { return };
     let owner = if st.desktop().capsule_visible { CAPSULE } else { PANEL };
     if window.label() != owner { return; }
     if let Ok(mut m) = st.menu.lock() {
-        // 胶囊刚隐藏时保留手选的周 / 5h 窗口。真正切换平台后才回到默认。
-        if owner == PANEL && m.platform == platform && m.alternate { return; }
-        m.platform = platform;
-        m.alternate = alternate;
-        m.sample = sample;
+        m.select(owner == PANEL, platform, alternate, sample, alternate_sample);
     }
     update_menu(&app);
 }
@@ -1738,6 +1748,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync +
         refresh,
         save_deepseek_key,
         plans::plan_usage,
+        plans::plan_readings,
         clear_deepseek_key,
         get_ui_state,
         toggle_panel,
@@ -1931,6 +1942,28 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_capsule_keeps_only_live_alternate_menu_readings() {
+        for (id, main, other) in [("zcode", 48, 63), ("minimax", 81, 92)] {
+            let mut m = MenuSelection::default();
+            m.select(false, id.into(), true, Some(other), None);
+            m.select(true, id.into(), false, Some(main), Some(other));
+            assert_eq!((m.alternate, m.sample), (true, Some(other)));
+            m.select(true, id.into(), false, Some(main), Some(other - 1));
+            assert_eq!(m.sample, Some(other - 1));
+            m.select(true, id.into(), false, None, None);
+            assert_eq!((m.alternate, m.sample), (false, None));
+            m.select(true, id.into(), false, Some(main), Some(other));
+            assert_eq!((m.alternate, m.sample), (false, Some(main)));
+            m.select(false, id.into(), true, Some(other), None);
+            m.select(true, id.into(), false, Some(main), None);
+            assert_eq!((m.alternate, m.sample), (false, Some(main)));
+            m.select(false, id.into(), true, Some(other), None);
+            m.select(true, "codex".into(), false, Some(0), Some(70));
+            assert_eq!((m.alternate, m.sample), (false, Some(0)));
+        }
+    }
 
     #[test]
     fn fullscreen_uses_the_visible_window_and_skips_two_closed_windows() {

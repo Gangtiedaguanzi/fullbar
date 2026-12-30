@@ -19,7 +19,7 @@ const PAGE = 40;
 
 interface Sum { tok: Tok; cost: number; unpriced: number }
 const ZERO: Tok = { inp: 0, cw: 0, cr: 0, out: 0, rsn: 0 };
-const addTok = (a: Tok, b: Tok): Tok => ({ inp: a.inp + b.inp, cw: a.cw + b.cw, cr: a.cr + b.cr, out: a.out + b.out, rsn: a.rsn + b.rsn });
+const addTok = (a: Tok, b: Tok): Tok => ({ inp: a.inp + b.inp, cw: a.cw + b.cw, cr: a.cr + b.cr, out: a.out + b.out, rsn: a.rsn + b.rsn, cacheMissing: (a.cacheMissing ?? 0) | (b.inp + b.cr + b.cw ? b.cacheMissing ?? 0 : 0) });
 
 function sumOf(t: TaskRow): Sum {
   return t.models.reduce<Sum>((s, m) => ({ tok: addTok(s.tok, m.tok), cost: s.cost + m.cost, unpriced: s.unpriced + m.unpriced }), { tok: ZERO, cost: 0, unpriced: 0 });

@@ -4,11 +4,12 @@
 // claude=normal|pro|max5x|ultra|session|expired|login|missing|backfill（首次全量补读：额度已取到、近几天先出数），
 // read=0..99：首次读取的进度百分比（state=scan、claude=scan|backfill 这些带进度的情景；Antigravity、DeepSeek 后台不给进度），
 // agy=normal|free|ultra|off|cached|unsupported|missing，ds=normal|usd|empty|nokey|missing。
+// zcode、minimax 可选 normal（已连接）、local（仅用量）、plan（仅订阅）、stale、scan、partial、noauth、missing。
 // 欢迎页 / 设置页：welcome=1 显示欢迎页；tools=all|some|mac|loggedin（检测到的工具）；update=1 有新版本（其他取值见 mockUpdate）。
 import { demoParams } from "./params";
 import type { Consent, Setup, CodexSnapshot, DayView, PlatformSnapshot, QuotaSnapshot, Snapshots, SourceId, TaskModel, TaskRow, TasksData, Tok } from "../types";
 import { DAY, HOUR, MIN } from "./format";
-import { fromCodex } from "./view";
+import { fromCodex, tokTotal } from "./view";
 import { mapSources, PLATFORMS, sourceId, SOURCES } from "./platforms";
 import v010Consent from "../consent-v010.json";
 import { version as appVersion } from "../../package.json";
@@ -77,10 +78,11 @@ function series(today: Date, o: Series): { days: DayView[]; all: number } {
     const partial = i === o.partialDay && tokens > 0;
     all += tokens;
     const price = o.price == null ? null : o.price + r() * 0.12;
+    const tok = split(tokens, o.cacheShare);
     days.push({
-      day: key(d), tok: split(tokens, o.cacheShare),
+      day: key(d), tok,
       cost: price == null ? (tokens ? null : 0) : (tokens / 1e6) * price * (partial ? 0.8 : 1),
-      unpriced: price == null ? tokens : partial ? Math.round(tokens * 0.2) : 0,
+      unpriced: price == null ? tokTotal(tok) : partial ? Math.round(tokTotal(tok) * 0.2) : 0,
     });
   }
   return { days, all };
@@ -288,7 +290,34 @@ function buddyInstalled(q: URLSearchParams) {
   return q.get("new") === "workbuddy" || (q.has("workbuddy") && q.get("workbuddy") !== "missing");
 }
 
+function agentInstalled(q: URLSearchParams, id: "minimax" | "zcode") {
+  return q.get("new") === id || (q.has(id) && !["missing", "plan"].includes(q.get(id)!));
+}
+function nativeAgent(id: "minimax" | "zcode"): Sample {
+  const glm = id === "zcode";
+  const model = glm ? "glm-5" : "MiniMax-M2";
+  return {
+    snapshot: (q, now) => {
+      const date = new Date(now);
+      date.setHours(12, 0, 0, 0);
+      const s = blank(id, glm ? "~/.zcode/cli/db/db.sqlite" : "~/.minimax/v2/sqlite/runtime-state.sqlite", date, now);
+      s.quotaState = "unsupported";
+      s.quotaObservedMs = null;
+      if (!agentInstalled(q, id)) return { ...s, status: "missing", days: noDays(date) };
+      if (q.get(id) === "noauth") return offSnap(s, date);
+      if (q.get(id) === "scan") return scanSnap(s, date, null);
+      if (q.get(id) === "partial") s.status = "partial";
+      s.latestModel = model;
+      return withSeries(s, date, { seed: glm ? 731 : 983, ledger: 42, median: 5e5, activeWeekday: .84,
+        activeWeekend: .36, today: glm ? 824300 : 317800, price: null, cacheShare: glm ? .72 : .67 }, glm ? 14 : 9);
+    },
+    models: [[model, 0]], scale: 9e5, count: glm ? 14 : 9, many: 80, since: 42,
+  };
+}
+
 const SAMPLES: Record<SourceId, Sample> = {
+  zcode: nativeAgent("zcode"),
+  minimax: nativeAgent("minimax"),
   codex: {
     snapshot: (q, now) => withRead(fromCodex(mockSnapshot(pick(q, "state", CODEX_STATES, "normal"), now, pick(q, "heat", HEAT_STATES, "normal")), now), q),
     models: [["gpt-6.2-sol", 1.6], ["gpt-6.2-astra", 0.5]],
@@ -370,6 +399,7 @@ export function mockTasks(now = Date.now(), q = demoParams()): TasksData {
   const tasks: TaskRow[] = [];
   const many = q.get("tasks") === "many";
   for (const p of SOURCES) {
+    if ((p === "zcode" || p === "minimax") && !agentInstalled(q, p)) continue;
     if (noTasks(q, p) || (p === "grok" && !grokInstalled(q)) || (p === "workbuddy" && !buddyInstalled(q))) continue;
     const sample = SAMPLES[p];
     const scale = sample.scale * (param(q, p) === "huge" ? 400 : 1);
@@ -384,10 +414,11 @@ export function mockTasks(now = Date.now(), q = demoParams()): TasksData {
         const part = k === n - 1 ? left : left * (0.55 + r() * 0.35);
         left -= part;
         const tok = split(Math.round(part), p === "ds" ? 0.9 : 0.95);
-        const priced = p !== "workbuddy" && !(p === "agy" && model === "gemini-4-carbon") && !(p === "grok" && q.get("grok") === "unknown");
-        return { model, tok, cost: priced ? (part / 1e6) * price : 0, unpriced: priced ? 0 : Math.round(part) };
+        const priced = p !== "workbuddy" && p !== "zcode" && p !== "minimax" && !(p === "agy" && model === "gemini-4-carbon") && !(p === "grok" && q.get("grok") === "unknown");
+        return { model, tok, cost: priced ? (part / 1e6) * price : 0, unpriced: priced ? 0 : tokTotal(tok) };
       });
-      tasks.push({ platform: p, id: hex(), project: many && i % 37 === 3 ? LONG_PROJECT : PROJECTS[Math.floor(r() * PROJECTS.length)], firstMs: start, lastMs: Math.min(now - 2 * MIN, start + dur), models });
+      const id = hex(), project = many && i % 37 === 3 ? LONG_PROJECT : PROJECTS[Math.floor(r() * PROJECTS.length)];
+      tasks.push({ platform: p, id, project: p === "grok" ? "" : project, firstMs: start, lastMs: Math.min(now - 2 * MIN, start + dur), models });
     }
   }
   const d = (n: number) => key(new Date(now - n * DAY));
@@ -413,6 +444,8 @@ export function mockSetup(): Setup {
     ...mapSources(id => t !== "some" || id === "codex" || id === "claude"),
     grok: t !== "some" && grokInstalled(q),
     workbuddy: t !== "some" && buddyInstalled(q),
+    zcode: t !== "some" && agentInstalled(q, "zcode"),
+    minimax: t !== "some" && agentInstalled(q, "minimax"),
     claudeCli: t !== "some",
     claudeLogin: t === "mac" ? null : t === "loggedin",
     dsHarnessKey: t !== "some",
@@ -432,6 +465,8 @@ export function mockSetup(): Setup {
   return {
     pendingPlatforms,
     consent: q.has("welcome") ? null : { ...defaults, dsHarnessKey: false,
+      zcode: tools.zcode && pending !== "zcode" && q.get("zcode") !== "noauth",
+      minimax: tools.minimax && pending !== "minimax" && q.get("minimax") !== "noauth",
       workbuddy: tools.workbuddy && pending !== "workbuddy" && q.get("workbuddy") !== "noauth",
       grok: tools.grok && pending !== "grok" && q.get("grok") !== "noauth" },
     defaults,

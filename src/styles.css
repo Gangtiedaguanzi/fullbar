@@ -92,6 +92,8 @@
   --agy: #8AB4F8;
   --ds: #4D6BFE;
   --grok: #d4d4d4;
+  --zcode: #b9ceff;
+  --minimax: #ffb8ce;
   --overview: #48484A;
   /* 标志、开关圆点和高光有自己的固定色，不跟随正文反转。 */
   --white: #fff;
@@ -195,6 +197,8 @@
   --agy: #4A78C9;
   --ds: #465CD7;
   --grok: #4d4d4d;
+  --zcode: #314da5;
+  --minimax: #a02954;
   --overview: #8E8E93;
   --logo-tile: var(--white);
   --logo-edge: inset 0 0 0 .5px rgba(0, 0, 0, .14), 0 .5px 1.5px rgba(0, 0, 0, .08);
@@ -214,6 +218,10 @@
    （按平台色相算好写死，不用 CSS 相对颜色语法，老 WebView / Safari 也一致）。
    12-05 用 dataviz 规范的 ordinal 校验过：亮度单调、相邻级差 ≥ .06、最浅一级对面板底 ≥ 2:1。
    原来是平台色按 34/55/76/100% 透明度叠在底色上，相邻级只差 ~.1 亮度，用户反馈分不清。 */
+[data-platform=zcode] { --accent: var(--zcode); --h1: #435a91; --h2: #557cc7; --h3: #7da5f4; --h4: var(--zcode); }
+[data-platform=minimax] { --accent: var(--minimax); --h1: #893e5b; --h2: #b65b7c; --h3: #ec84a4; --h4: var(--minimax); }
+:root[data-theme=light] [data-platform=zcode] { --h1: #a7bff6; --h2: #7496e2; --h3: #466cce; --h4: var(--zcode); }
+:root[data-theme=light] [data-platform=minimax] { --h1: #ffb1c7; --h2: #ea80a1; --h3: #d34e7d; --h4: var(--minimax); }
 [data-platform=codex] { --accent: var(--codex); --h1: #2e6882; --h2: #318eb6; --h3: #44b5e6; --h4: #a0defe; }
 [data-platform=claude] { --accent: var(--claude); --h1: #86503e; --h2: #bb6a50; --h3: #ed8968; --h4: #fec5b2; }
 [data-platform=agy] { --accent: var(--agy); --h1: #4a6185; --h2: #6284ba; --h3: #7fa9ec; --h4: #bdd6fe; }
@@ -249,7 +257,7 @@ h3, h4, p, dl, dd { margin: 0; }
 .pi { display: inline-grid; place-items: center; border-radius: 26%; flex: none; color: var(--white); background: var(--overview); }
 .pi i { width: 66%; height: 66%; display: block; background: currentColor; -webkit-mask-size: contain; mask-size: contain; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: center; mask-position: center; }
 .pi svg { width: 78%; height: 78%; }
-.pi-codex, .pi-agy, .pi-grok, .pi-workbuddy { background: var(--logo-tile); box-shadow: var(--logo-edge); }
+.pi-codex, .pi-agy, .pi-grok, .pi-workbuddy, .pi-zcode, .pi-minimax { background: var(--logo-tile); box-shadow: var(--logo-edge); }
 .pi-codex i { background: var(--logo-codex); }
 .pi-agy i { background: var(--logo-agy); }
 .pi-claude { background: var(--logo-claude); }
@@ -259,6 +267,8 @@ h3, h4, p, dl, dd { margin: 0; }
 :root[data-theme=light] :is(.pi-claude, .pi-ds) { background: var(--logo-tile); box-shadow: var(--logo-edge); }
 :root[data-theme=light] .pi-claude { color: var(--logo-claude); }
 :root[data-theme=light] .pi-ds { color: var(--logo-ds); }
+.pi-zcode { color: var(--zcode); }
+.pi-minimax { color: var(--minimax); }
 :root[data-theme=light] .pi-grok, .pi-workbuddy { color: var(--grok); }
 
 /* ---------- 翻牌槽（胶囊换内容用）：旧内容整块移出、新内容整块移入，首尾相接不交叉，所以没有重影；
@@ -571,6 +581,8 @@ h3, h4, p, dl, dd { margin: 0; }
 .overview-trend .overview-meta { font-size: 11.5px; line-height: 16px; }
 .overview-switch .pc { flex: 1; min-width: 0; height: 50px; padding: 0; position: relative; z-index: 1; display: flex; align-items: center;
   justify-content: center; gap: 7px; cursor: pointer; border: 0; background: none; border-radius: 9px; transition: transform .35s var(--ease-spring); }
+.overview-switch[data-many=true] .pc { flex-direction: column; gap: 3px; }
+.overview-switch[data-many=true] .n.num { font-size: 13px; line-height: 16px; }
 .overview-switch .pc:active { transform: scale(.95); transition-duration: .1s; }
 .overview-switch .pc:focus-visible, .spotlight:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .overview-switch .n.num { font-size: 15px; }

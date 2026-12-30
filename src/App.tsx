@@ -1,3 +1,4 @@
+import { PlanReadings, usePlanReadings, withPlans } from "./lib/subscriptions";
 import { demoParams } from "./lib/params";
 import { Component, type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Capsule } from "./components/Capsule";
@@ -25,13 +26,18 @@ function useBodyClass(view: string, material: Material | undefined, still = fals
 function useViews(ui: UiState | null, consent?: Consent | null) {
   const raw = useSnapshots();
   const hidden = ui?.hiddenPlatforms;
-  const snaps = useMemo(() => raw && hidden ? visibleSnapshots(raw, hidden, consent) : null, [raw, hidden, consent]);
+  const plans = usePlanReadings();
   const tick = useNow();
+  const snaps = useMemo(() => {
+    if (!raw || !hidden) return null;
+    const visible = visibleSnapshots(raw, hidden, consent);
+    return consent === null || (!plans.zcode && !plans.minimax) ? visible : withPlans(visible, raw, plans, hidden, Date.now());
+  }, [raw, hidden, consent, plans, tick]);
   // 快照可能晚于最近一次 30 秒时钟更新，不能把刚收到的读数判为来自未来。
   const now = useMemo(() => Date.now(), [tick, snaps]);
   const views = useMemo(() => mapSources(id => snaps?.[id] ? platformView(snaps[id], now) : null), [snaps, now]);
   const overview = useMemo(() => (snaps ? overviewView(snaps, now) : null), [snaps, now]);
-  return { snaps, views, overview };
+  return { snaps, views, overview, plans };
 }
 
 /** 胶囊显示的平台：存下来的那个没连（没装、没授权）时，换成第一个已连接的；滚轮只在已连接的平台之间切 */
@@ -62,7 +68,7 @@ function promptFor(setup: Setup | null) {
 function PanelWindow() {
   const [ui] = useUiState();
   const setup = useSetup();
-  const { snaps, views, overview } = useViews(ui, setup?.consent ?? null);
+  const { snaps, views, overview, plans } = useViews(ui, setup?.consent ?? null);
   const [phase, above, anchor] = usePanelPhase();
   const [stored, setPlatform] = useCapsulePlatform();
   const [platform] = shownPlatform(views, stored);
@@ -71,10 +77,12 @@ function PanelWindow() {
   const welcome = promptFor(setup);
   const owner = !!ui && !ui.desktop.capsuleVisible && !!snaps;
   const current = platform === "overview" ? null : views[platform];
-  const pct = current && (current.quotaState === "ok" || current.quotaState === "loading") ? headline(current)?.remaining ?? null : null;
+  const main = current && (current.quotaState === "ok" || current.quotaState === "loading") ? headline(current) : null;
+  const pct = main?.remaining ?? null;
+  const otherPct = main && current?.short ? (main === current.short ? current.primary : current.short)?.remaining ?? null : null;
   useEffect(() => {
-    if (owner) menuSelection(platform, false, pct);
-  }, [owner, platform, pct]);
+    if (owner) menuSelection(platform, false, pct, otherPct);
+  }, [owner, platform, pct, otherPct]);
   const canCheck = phase === "open" && !!setup?.consent && !setup.pendingPlatforms.length;
   useEffect(() => {
     if (!canCheck) return;
@@ -87,7 +95,9 @@ function PanelWindow() {
   }, [canCheck]);
   return (
     <div className="panel-shell" data-phase={phase} data-above={above ? "1" : undefined} style={anchor != null ? ({ "--anchor": `${anchor}px` } as CSSProperties) : undefined}>
-      {setup && ui && <Panel key={welcome ? "welcome" : "main"} setup={setup} hidden={ui.hiddenPlatforms} saveFailed={ui.saveFailed} views={views} overview={overview} snaps={snaps} desktop={ui.desktop} open={phase === "open" && ui.panelVisible} generation={ui.panelGeneration} idleRevision={ui.idleRevision} initialTab={snaps ? platform : stored} onPlatform={setPlatform} welcome={welcome} />}
+      {setup && ui && <PlanReadings value={plans}>
+        <Panel key={welcome ? "welcome" : "main"} setup={setup} hidden={ui.hiddenPlatforms} saveFailed={ui.saveFailed} views={views} overview={overview} snaps={snaps} desktop={ui.desktop} open={phase === "open" && ui.panelVisible} generation={ui.panelGeneration} idleRevision={ui.idleRevision} initialTab={snaps ? platform : stored} onPlatform={setPlatform} welcome={welcome} />
+      </PlanReadings>}
       <Tooltip />
     </div>
   );
@@ -119,7 +129,7 @@ function BrowserDemo() {
   const q = demoParams();
   const [ui] = useUiState();
   const setup = useSetup();
-  const { snaps, views, overview } = useViews(ui, setup?.consent ?? null);
+  const { snaps, views, overview, plans } = useViews(ui, setup?.consent ?? null);
   const [phase, mounted, openPanel, closePanel] = useDemoPanel(true);
   const isOpen = phase === "open";
   const [folded, setFolded] = useState(q.get("folded") === "1");
@@ -152,7 +162,9 @@ function BrowserDemo() {
         <div className={shown ? "demo-cap" : "demo-hidden"} hidden={!shown}><Capsule onPercent={setCapsulePct} key={sources.join()} view={platform === "overview" ? null : views[platform]} loading={!snaps} platform={platform} sources={sources} pinned={pinned} folded={folded} active={isOpen} onPlatform={setPlatform} onToggle={() => (isOpen ? closePanel() : openPanel())} onFold={f => { setFolded(f); if (f) closePanel(); }} onPin={setPinned} /></div>
         {mounted && (!shown || !folded || menu) && setup && ui && (
           <div className={`demo-panel panel-shell${q.get("full") === "1" ? " full" : ""}`} data-phase={phase}>
-            <Panel key={welcome ? "welcome" : "main"} setup={setup} hidden={ui.hiddenPlatforms} views={views} overview={overview} snaps={snaps} desktop={ui.desktop} open={isOpen} onClose={closePanel} initialTab={initialTab} onPlatform={setPlatform} welcome={welcome} />
+            <PlanReadings value={plans}>
+              <Panel key={welcome ? "welcome" : "main"} setup={setup} hidden={ui.hiddenPlatforms} views={views} overview={overview} snaps={snaps} desktop={ui.desktop} open={isOpen} onClose={closePanel} initialTab={initialTab} onPlatform={setPlatform} welcome={welcome} />
+            </PlanReadings>
           </div>
         )}
       </div>

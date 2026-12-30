@@ -2,7 +2,7 @@ import type { RateWindow, Tok } from "../types";
 
 // CC Switch 的输入口径。各来源进入账本前已拆出缓存写入及读取，不能再扣一次。
 export function cacheHit(t: Tok | null) {
-  if (!t || ![t.inp, t.cw, t.cr].every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+  if (!t || ((t.cacheMissing ?? 0) & 1) || ![t.inp, t.cw, t.cr].every(n => Number.isSafeInteger(n) && n >= 0)) return null;
   const input = t.inp + t.cw + t.cr;
   if (!input) return null;
   const pct = 100 * t.cr / input;

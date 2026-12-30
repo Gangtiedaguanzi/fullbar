@@ -60,17 +60,17 @@ export function Capsule({ view, platform, loading, pinned, folded, onToggle, onF
   // 有两个额度窗口（本周 + 5 小时）时，点圆环在两者之间切换；只有一个窗口的平台点圆环和点别处一样打开面板
   // 默认显示剩得少的那个（5 小时更紧就先显示 5 小时，和总览卡片同一个，见 view.ts 的 headline）；shortFor：用户在这个平台上点圆环换过一次。换了平台自然回到默认
   const [shortFor, setShortFor] = useState<SourceId | null>(null);
-  useEffect(() => { setShortFor(null); }, [platform]);
   // 平台的主额度（Codex / Claude 本周，Antigravity 剩余最少的一组）；DeepSeek 没有额度，显示余额
   const weekly = view?.primary ?? null;
   const short = weekly ? view?.short ?? null : null;
   const preferShort = !!short && !!view && headline(view) === short;
-  const showShort = preferShort !== (shortFor === platform);
-  const money = platform === "ds" && view?.balance ? moneyParts(view.balance.amount, view.balance.currency) : null;
   const canSwitch = !!short;
+  useEffect(() => { setShortFor(null); }, [platform, canSwitch]);
+  const alternate = canSwitch && shortFor === platform;
+  const showShort = preferShort !== alternate;
+  const money = platform === "ds" && view?.balance ? moneyParts(view.balance.amount, view.balance.currency) : null;
   const w = canSwitch && showShort ? short : weekly;
   const pct = w ? w.remaining : null;
-  const alternate = shortFor === platform;
   const menuPct = view?.quotaState === "ok" || view?.quotaState === "loading" ? pct : null;
   useEffect(() => {
     if (menuOwner) menuSelection(platform, alternate, menuPct);
@@ -86,7 +86,7 @@ export function Capsule({ view, platform, loading, pinned, folded, onToggle, onF
   const stale = !!w && !!state;
   // 首次读取有进度时（Codex 按文件数、Claude 补读按 MB）带上百分比
   const pctRead = view ? readPct(view) : null;
-  const usage = view && platform !== "overview" && !PLATFORMS[platform].quota ? fTok(view.d1 && tokTotal(view.d1)) : null;
+  const usage = view && platform !== "overview" && !PLATFORMS[platform].quota && !view.plan ? fTok(view.d1 && tokTotal(view.d1)) : null;
   const sub = !view
     ? loading ? "读取中…" : "选择平台"
     : usage ? "今日用量"
@@ -96,6 +96,7 @@ export function Capsule({ view, platform, loading, pinned, folded, onToggle, onF
         // 额度记录过旧（待刷新）或这次没取到（暂时取不到）：显示状态词、数字变淡，不和新数据长得一样
         ? stale ? state! : w.inferred ? "已重置" : w.leftMs == null ? "重置时间未知" : `${fDur(w.leftMs)}后重置`
         // 没开启 / 没找到优先于额度状态词（没装 Antigravity 时不该显示"未运行"）
+        : view.plan && !view.primary && (platform === "zcode" || platform === "minimax") ? (state ?? "不限")
         : view.off ? "未开启" : !view.found ? "未找到数据" : state ?? (pctRead != null ? `读取中 ${pctRead}%` : view.scanning || platform === "ds" ? "读取中…" : "暂无额度");
   // 能切换时标"周 / 5h"；不能切换但主额度不是每周的（例如只有 5 小时额度的免费档）也标出来，免得误以为是每周
   const tag = !w ? null : canSwitch ? windowTag(w, w === short) : (w.windowMinutes ?? 1e9) < 7 * 1440 ? windowTag(w, true) : null;

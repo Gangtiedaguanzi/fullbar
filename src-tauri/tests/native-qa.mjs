@@ -13,8 +13,13 @@ mkdirSync(data, { recursive: true });
 const config = JSON.parse(readFileSync(resolve(root, "src-tauri/tauri.conf.json"), "utf8"));
 const agy = process.argv.includes("--agy-cached") ? "&agy=cached" : "";
 const buddy = process.argv.includes("--workbuddy") ? "&workbuddy=normal" : "";
+const agents = process.argv.includes("--agents") ? "&zcode=normal&minimax=normal" : "";
+// 订阅示例仅注入两个窗口，保持所有实际读取和联网命令禁用。
+const scenario = process.argv.includes("--plans-only")
+  ? "&state=missing&claude=missing&agy=missing&ds=missing&zcode=plan&minimax=plan"
+  : "&grok=normal" + agy + buddy + agents;
 const windows = config.app.windows.map(w => ({
-  ...w, title: "FullBar QA " + w.label, url: w.url + "&sample=1&grok=normal&tools=loggedin" + agy + buddy
+  ...w, title: "FullBar QA " + w.label, url: w.url + "&sample=1&tools=loggedin" + scenario
 }));
 const env = {
   ...process.env,

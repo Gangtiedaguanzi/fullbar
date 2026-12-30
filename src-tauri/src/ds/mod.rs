@@ -136,6 +136,7 @@ pub fn parse(line: &[u8]) -> Option<Event> {
             inp: u.input_tokens.unwrap_or(0),
             cw: u.cache_write_tokens.unwrap_or(0),
             cr: u.cache_read_tokens.unwrap_or(0),
+            cache_missing: crate::common::tok::cache_mask(u.cache_read_tokens, u.cache_write_tokens),
             out: u.output_tokens.unwrap_or(0),
             rsn: 0,
         },

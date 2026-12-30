@@ -134,7 +134,7 @@ pub fn parse(line: &[u8]) -> Option<Event> {
         key,
         ts_ms,
         model,
-        tok: Tok { inp: u.input_tokens.unwrap_or(0), cw, cr: u.cache_read_input_tokens.unwrap_or(0), out: u.output_tokens.unwrap_or(0), rsn: 0 },
+        tok: Tok { inp: u.input_tokens.unwrap_or(0), cw, cr: u.cache_read_input_tokens.unwrap_or(0), cache_missing: crate::common::tok::cache_mask(u.cache_read_input_tokens, u.cache_creation_input_tokens), out: u.output_tokens.unwrap_or(0), rsn: 0 },
         cw_1h: if cw > 0 { cw1.min(cw) as f64 / cw as f64 } else { 0.0 },
         task: l.session_id,
         cwd: l.cwd,

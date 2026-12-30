@@ -96,8 +96,8 @@ export function onPanelHover(cb: (over: boolean) => void) {
   if (!isTauri() || !isMac()) return Promise.resolve(() => {});
   return listen<boolean>("panel-hover", e => cb(e.payload));
 }
-export function menuSelection(platform: PlatformId, alternate: boolean, sample: number | null) {
-  if (isTauri() && isMac()) void invoke("set_menu_selection", { platform, alternate, sample });
+export function menuSelection(platform: PlatformId, alternate: boolean, sample: number | null, alternateSample: number | null = null) {
+  if (isTauri() && isMac()) void invoke("set_menu_selection", { platform, alternate, sample, alternateSample });
 }
 
 export async function getUiState(): Promise<UiState> {

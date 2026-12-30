@@ -10,6 +10,7 @@ use std::{
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
+use tauri::Emitter;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -247,6 +248,52 @@ fn act(
     Ok(s.reading.clone())
 }
 
+// 仅告知两个窗口发生变化。即使刷新失败也重读当前状态，避免泄露或恢复断开前的数据。
+#[derive(Serialize)]
+pub struct Plans {
+    minimax: Option<Reading>,
+    zcode: Option<Reading>,
+}
+
+fn percentage(reading: &Reading, alternate: bool, now: i64) -> Option<u8> {
+    if now < reading.observed_ms || now - reading.observed_ms >= 900_000 {
+        return None;
+    }
+    let mut slots = reading
+        .windows
+        .iter()
+        .filter(|s| s.reset_ms.is_none_or(|end| end > now))
+        .filter_map(|s| s.remaining);
+    let a = slots.next()?;
+    let b = slots.next().unwrap_or(a);
+    let remaining = if alternate { a.max(b) } else { a.min(b) };
+    Some(100 - (100.0 - remaining).round() as u8)
+}
+
+pub fn menu_remaining(id: &str, alternate: bool, now: i64) -> Option<u8> {
+    let p = match id {
+        "minimax" => Provider::MiniMax,
+        "zcode" => Provider::Glm,
+        _ => return None,
+    };
+    let s = SESSIONS[p as usize].lock().ok()?;
+    percentage(s.reading.as_ref()?, alternate, now)
+}
+
+#[tauri::command]
+pub fn plan_readings() -> Plans {
+    let read = |p: Provider| {
+        SESSIONS[p as usize]
+            .lock()
+            .ok()
+            .and_then(|s| s.reading.clone())
+    };
+    Plans {
+        minimax: read(Provider::MiniMax),
+        zcode: read(Provider::Glm),
+    }
+}
+
 #[tauri::command]
 pub async fn plan_usage(
     window: tauri::WebviewWindow,
@@ -257,13 +304,18 @@ pub async fn plan_usage(
     if window.label() != crate::PANEL || !crate::common::consent::decided() {
         return Err("unavailable");
     }
-    tauri::async_runtime::spawn_blocking(move || {
+    let notify = !matches!(action, Action::Inspect);
+    let result = tauri::async_runtime::spawn_blocking(move || {
         act(&SESSIONS[provider as usize], action, key, |k| {
             provider.fetch(k)
         })
     })
     .await
-    .map_err(|_| "unavailable")?
+    .map_err(|_| "unavailable")?;
+    if notify {
+        let _ = window.emit("plan-change", ());
+    }
+    result
 }
 
 #[cfg(test)]
@@ -381,5 +433,34 @@ mod tests {
         assert_eq!(result.err(), Some("cancelled"));
         assert!(s.lock().unwrap().key.is_none());
         assert!(act(&s, Action::Inspect, None, never).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn menu_tracks_the_smaller_window_and_expires_without_faking_a_refill() {
+        let r = Reading {
+            observed_ms: 100,
+            windows: vec![
+                Window {
+                    minutes: 300,
+                    remaining: Some(48.),
+                    reset_ms: Some(500),
+                },
+                Window {
+                    minutes: 10080,
+                    remaining: Some(63.),
+                    reset_ms: None,
+                },
+            ],
+        };
+        assert_eq!(percentage(&r, false, 101), Some(48));
+        assert_eq!(percentage(&r, true, 101), Some(63));
+        assert_eq!(percentage(&r, false, 500), Some(63));
+        assert_eq!(percentage(&r, false, 900100), None);
+        assert_eq!(percentage(&r, false, 99), None);
     }
 }

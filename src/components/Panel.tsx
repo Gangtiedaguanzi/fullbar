@@ -9,6 +9,7 @@ import { reducedMotion, useBackdrop } from "../lib/hooks";
 import { idleDelay, useIdlePanel } from "../lib/idle";
 import type { Desktop, PlatformId, Setup, Snapshots, SourceId, TasksData } from "../types";
 import { OverviewPage } from "./OverviewPage";
+import type { AgentId } from "../lib/subscriptions";
 import { PlatformPage } from "./PlatformPage";
 import { TasksPage, type TaskFilter } from "./TasksPage";
 import { CloseIcon, GearIcon, PinIcon, RefreshIcon } from "./Icons";
@@ -165,9 +166,10 @@ export function Panel({ views, overview, snaps, hidden, setup, saveFailed, deskt
   const tabsBefore = useRef<Map<string, number> | null>(null);
   /** 打开设置前在看的页（再点齿轮回到这里） */
   const beforeSettings = useRef<TabId>(initialTab === "settings" ? "overview" : initialTab);
-  const go = (id: TabId) => {
+  const focusPlan = useRef<AgentId | undefined>(undefined);
+  const go = (id: TabId, plan?: AgentId) => {
     if (id === tab) return;
-    if (id === "settings") beforeSettings.current = tab;
+    if (id === "settings") { beforeSettings.current = tab; focusPlan.current = plan; }
     const btns = Array.from(nav.current?.querySelectorAll<HTMLElement>(":scope > .tab") ?? []);
     tabsBefore.current = new Map(btns.map(b => [b.dataset.tab ?? "", b.getBoundingClientRect().left]));
     setTab(id);
@@ -228,7 +230,7 @@ export function Panel({ views, overview, snaps, hidden, setup, saveFailed, deskt
   // 后台还没回应（刚启动）：过一会儿还没有数据才显示"正在读取"，平时一闪而过的空白不出字
   const booting = <section className="empty-state boot"><EmptyIcon kind="wait" /><h4>正在读取</h4></section>;
   const content = (p: PageItem) => {
-    if (p.tab === "settings") return <SettingsPage setup={setup} desktop={desktop} hidden={hidden} open={open && !p.leaving} />;
+    if (p.tab === "settings") return <SettingsPage focusPlan={focusPlan.current} setup={setup} desktop={desktop} hidden={hidden} open={open && !p.leaving} />;
     if (!snaps) return booting;
     if (!sources.length) return p.leaving ? null : (
       <section className="empty-state">
@@ -241,7 +243,7 @@ export function Panel({ views, overview, snaps, hidden, setup, saveFailed, deskt
     if (p.tab === "tasks") return <TasksPage data={tasks} filter={taskFilter} onFilter={setTaskFilter} reading={reading} progress={readProgress} sources={taskSources} />;
     const pv = views[p.tab];
     if (!pv || !sources.includes(p.tab)) return null;
-    return <PlatformPage v={pv} taskCount={pv.balanceOnly ? null : taskCount(p.tab)} onTasks={() => openTasks(p.tab as SourceId)} />;
+    return <PlatformPage onPlan={id => go("settings", id)} v={pv} taskCount={pv.balanceOnly ? null : taskCount(p.tab)} onTasks={() => openTasks(p.tab as SourceId)} />;
   };
   const backdrop = bd && (
     <div className={`bd${bdReady === bd.url ? " on" : ""}`} aria-hidden="true"

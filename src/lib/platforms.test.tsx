@@ -8,9 +8,9 @@ import { EMPTY_SNAPSHOTS, PLATFORMS, PLATFORM_NAME, SOURCES } from "./platforms"
 
 describe("平台登记表", () => {
   it("沿用已有 ID、顺序和授权键，每个平台都有图标", () => {
-    expect(SOURCES).toEqual(["codex", "claude", "agy", "ds", "grok", "workbuddy"]);
-    expect(SOURCES.map(id => PLATFORM_NAME[id])).toEqual(["Codex", "Claude Code", "Antigravity", "DeepSeek", "Grok Build", "WorkBuddy"]);
-    expect(SOURCES.map(id => PLATFORMS[id].quota)).toEqual(["codex", "claudeQuota", "agyQuota", "dsBalance", null, null]);
+    expect(SOURCES).toEqual(["codex", "claude", "agy", "ds", "grok", "workbuddy", "zcode", "minimax"]);
+    expect(SOURCES.map(id => PLATFORM_NAME[id])).toEqual(["Codex", "Claude Code", "Antigravity", "DeepSeek", "Grok Build", "WorkBuddy", "智谱 ZCode", "MiniMax Code"]);
+    expect(SOURCES.map(id => PLATFORMS[id].quota)).toEqual(["codex", "claudeQuota", "agyQuota", "dsBalance", null, null, null, null]);
     expect(new Set(SOURCES.map(id => PLATFORMS[id].order)).size).toBe(SOURCES.length);
     for (const id of SOURCES) {
       const icon = renderToStaticMarkup(<PlatformIcon id={id} />);
@@ -23,7 +23,7 @@ describe("平台登记表", () => {
     const mock = mockSnapshots();
     expect(Object.keys(EMPTY_SNAPSHOTS)).toEqual(SOURCES);
     expect(SOURCES.every(id => EMPTY_SNAPSHOTS[id] === null && mock[id]?.platform === id)).toBe(true);
-    const tasks = mockTasks(Date.now(), new URLSearchParams("grok=normal&workbuddy=normal"));
+    const tasks = mockTasks(Date.now(), new URLSearchParams("grok=normal&workbuddy=normal&zcode=normal&minimax=normal"));
     expect([...new Set(tasks.tasks.map(t => t.platform))]).toEqual(SOURCES);
     expect(Object.keys(tasks.since)).toEqual(SOURCES);
     expect(mockTasks(Date.now(), new URLSearchParams("state=missing&claude=noauth&agy=scan")).tasks.every(t => t.platform === "ds")).toBe(true);
@@ -33,6 +33,7 @@ describe("平台登记表", () => {
     const setup = mockSetup();
     setup.tools.grok = true;
     setup.tools.workbuddy = true;
+    setup.tools.minimax = setup.tools.zcode = true;
     setup.tools.claude = false;
     setup.tools.claudeCli = true;
     setup.tools.dsHarnessKey = false;

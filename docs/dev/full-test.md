@@ -2,7 +2,7 @@
 
 发布前在每台机器上跑一遍。三部分：浏览器预览的全组合自动检查、按不同用户角色试用、真窗口检查（预览覆盖不到的）。全程用示例数据或本机自己的数据，测试记录里不要写真实项目名、路径、邮箱。
 
-## 1. 全情景预览 + 自动检查（约 5 分钟）
+## 1. 全情景预览 + 自动检查
 
 ```
 npm run build
@@ -10,25 +10,30 @@ node scripts/build-preview.mjs <临时目录>/app.html
 node scripts/build-states.mjs <临时目录>/app.html preview/m5-states.html
 ```
 
-- 打开 `preview/m5-states.html`。内置 72 个情景，点选或用方向键切换。
+- 打开 `preview/m5-states.html`。内置 76 个情景，点选或用方向键切换。
 - 自定义组合：地址后加 `#q=` 和编码过的参数，例如 `#q=state%3Dplus%26claude%3Dpro%26agy%3Dmissing`；或在控制台执行 `loadQ("state=plus&claude=pro&agy=missing")`。参数说明见 `src/lib/mock.ts` 文件头和 `scripts/build-states.mjs` 里的情景表。
 - 自动检查：把 `scripts/states-check.js` 整个粘进这个页面的浏览器控制台运行。它会检查：
-  - 24 组授权布局和 64 种平台组合。检查六平台标签栏、总览、胶囊滚轮顺序、按钮可见性与滚动范围。
-  - 63 个平台状态，核对胶囊、平台详情和总览的数字与状态词。
+  - 36 组授权布局和 256 种平台组合。检查八平台标签栏、总览、胶囊滚轮顺序、按钮可见性与滚动范围。
+  - 79 个平台状态，核对胶囊、平台详情和总览的数字与状态词。
   - 记录输出中的 ⚠ 和对应参数。首次进入内页也要完成检查，不能用重复刷新掩盖加载问题。
+- 在同一全情景页面按顺序单独运行 `scripts/partial-check.js`。一至五个平台共 218 种组合，分别在深浅两色下检查，再加 48 个智谱与 MiniMax 混用场景，共 484 项。检查悬浮胶囊、单平台直达、总览焦点、双周期、仅用量、仅订阅和过期状态。脚本返回每组的参数和告警。
 - 浏览器窗口在后台时动画会被限速，数字可能停在弹簧动画中间帧，这不算问题。
-- **换页过渡检查**。每次改布局后在同一页面运行 `scripts/switch-check.js`。0.2.0 共 931 项，覆盖六平台、双主题、快速切换与减少动态效果。检查旧页残留、跳色、标签碰撞和布局位移。保持窗口前台，再以正常速度观察实际切换。规则见 [换页过渡](page-transitions.md)。
+- **换页过渡检查**。每次改布局后在同一页面运行 `scripts/switch-check.js`。八平台共 1,175 项，覆盖单平台和多平台、双主题、快速切换与减少动态效果。检查旧页残留、跳色、标签碰撞和布局位移。保持窗口前台，再以正常速度观察实际切换。规则见 [换页过渡](page-transitions.md)。
+
+在项目根目录执行 `node src-tauri/tests/native-qa.mjs --build-only --workbuddy --agents` 可生成八平台隔离示例。只连两项订阅时，单独使用 `--build-only --plans-only`。两个选项都不读取真实账号，切换场景前先退出当前 QA。生产程序不能用作测试入口。
 
 ## 2. 按用户角色试用
 
-按实际场景试用胶囊和六平台面板，记录系统、复现参数、预期和实际结果。请只使用示例数据和隔离目录。
+按实际场景试用胶囊和八平台面板，记录系统、复现参数、预期和实际结果。请只使用示例数据和隔离目录。
 
 | 角色 | 重点参数 |
 |---|---|
 | 只用 Antigravity 免费档的学生 | `state=missing&claude=missing&ds=missing&agy=free`，再试 agy=off / error / unsupported；`welcome=1&tools=some` |
 | Codex Plus + Claude Pro 的独立开发者 | `state=plus&claude=pro&agy=missing&ds=missing`，额度 out / soon / full，stale / expired / error，`heat=` 四种 |
 | 只用 DeepSeek API | `state=missing&claude=missing&agy=missing&ds=keyonly`，ds=low / empty / nokey / usd |
-| 六平台重度用户 | `state=huge&claude=huge&grok=normal&workbuddy=normal&tasks=many`，搜索智谱或 MiniMax，核对各自的模型用量和未知成本 |
+| 八平台用户 | `state=huge&claude=huge&grok=normal&workbuddy=normal&zcode=normal&minimax=normal&tasks=many`，搜索智谱或 MiniMax，核对各自的模型用量和未知成本 |
+| 只查两项订阅 | `state=missing&claude=missing&agy=missing&ds=missing&zcode=plan&minimax=plan&tab=overview`。检查双周期，逐一断开到单家和空状态，再重连。不应出现本机任务或缓存。 |
+| 只看缺价平台 | `state=missing&claude=missing&agy=missing&ds=missing&zcode=normal&minimax=normal&tab=overview`。今天和近 30 天的成本均应显示未知。再加 `workbuddy=normal` 复查。 |
 | 刚装好的新手 | `welcome=1&tools=all|some|mac|loggedin`，`boot=1`，`state=start&claude=scan&agy=scan&ds=scan`，全 missing，noauth |
 
 ## 3. 真窗口检查（预览覆盖不到）

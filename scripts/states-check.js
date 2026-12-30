@@ -1,13 +1,13 @@
 // 全组合自动检查：在 preview/m5-states.html 打开后，把整个文件粘进浏览器控制台运行（或用 Claude 的 javascript 工具执行）。
-// ① 授权页布局；② 六个平台的 64 种组合；③ 每个平台的每种状态。只用示例数据，⚠ 标出问题。
+// ① 授权页布局；② 八个平台的 256 种组合；③ 每个平台的每种状态。只用示例数据，⚠ 标出问题。
 (async () => {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const D = () => document.getElementById("app").contentDocument;
   if (!window.fullBarChecks) throw Error("请先用当前的 build-states.mjs 重新生成全情景页");
   const { load, commit, settle, foreground } = window.fullBarChecks;
   const page = d => [...d.querySelectorAll(".page:not(.leave)")].pop();
-  const NAME = { codex: "Codex", claude: "Claude Code", agy: "Antigravity", ds: "DeepSeek", grok: "Grok Build", workbuddy: "WorkBuddy" };
-  const KEY = { codex: "state", claude: "claude", agy: "agy", ds: "ds", grok: "grok", workbuddy: "workbuddy" };
+  const NAME = { codex: "Codex", claude: "Claude Code", agy: "Antigravity", ds: "DeepSeek", grok: "Grok Build", workbuddy: "WorkBuddy", zcode: "智谱 ZCode", minimax: "MiniMax Code" };
+  const KEY = { codex: "state", claude: "claude", agy: "agy", ds: "ds", grok: "grok", workbuddy: "workbuddy", zcode: "zcode", minimax: "minimax" };
   const IDS = Object.keys(KEY);
 
   /** 一页里的问题：坏文字、没省略号的溢出、截断了但悬停里没有全文、出了面板、需要滚动（任务页除外） */
@@ -53,8 +53,10 @@
 
   // 首屏不滚动就能操作，逐行滚动时操作区不动，最后一项也能点到。
   const six = "tools=all&grok=normal&workbuddy=normal";
+  const eight = six + "&zcode=normal&minimax=normal";
   for (const theme of ["light", "dark"]) for (const mac of [0, 1]) for (const spec of [
     "welcome=1&tools=all", "welcome=1&tools=some", "welcome=1&" + six,
+    "welcome=1&" + eight, "new=zcode&" + eight, "new=minimax&" + eight,
     "new=ds&" + six, "new=workbuddy&" + six, "new=codex&tools=some",
   ]) {
     const query = `theme=${theme}&${mac ? "mac=1&" : ""}${spec}`;
@@ -72,7 +74,7 @@
     const checkButtons = () => buttons.every((b, i) => visible(b) && b.offsetHeight >= 40 && b.getBoundingClientRect().top === tops[i]);
     if (buttons.length !== (review ? 2 : 1) || !checkButtons()) problems.push("首屏操作区被遮挡");
     const harness = spec.startsWith("new=ds") || (!review && !spec.includes("tools=some"));
-    if (!!p.querySelector(".cl-row.sub") !== harness || rows.length !== (review ? 1 : 8) + Number(harness)) problems.push("授权行缺失");
+    if (!!p.querySelector(".cl-row.sub") !== harness || rows.length !== (review ? 1 : IDS.length + 2) + Number(harness)) problems.push("授权行缺失");
     for (const row of rows) {
       row.scrollIntoView({ block: "nearest" });
       const controls = row.querySelectorAll(".sw,.cl-name");
@@ -84,7 +86,7 @@
   if (window.__welcomeOnly) return out.join("\n");
 
   // ② 包括零平台在内的所有连接组合
-  const REP = { codex: "state=plus", claude: "claude=normal", agy: "agy=normal", ds: "ds=normal", grok: "grok=normal", workbuddy: "workbuddy=normal" };
+  const REP = { codex: "state=plus", claude: "claude=normal", agy: "agy=normal", ds: "ds=normal", grok: "grok=normal", workbuddy: "workbuddy=normal", zcode: "zcode=normal", minimax: "minimax=normal" };
   for (let m = 0; m < 2 ** IDS.length; m++) {
     const on = IDS.filter((_, i) => m & (1 << i));
     await load(IDS.map(id => (on.includes(id) ? REP[id] : `${KEY[id]}=missing`)).join("&") + "&tab=overview" + (on.length ? "" : "&tasks=empty"));
@@ -141,6 +143,8 @@
     ds: ["normal", "usd", "low", "empty", "nokey", "keyonly", "scan", "noauth", "missing"],
     grok: ["normal", "partial", "unknown", "scan", "noauth", "missing"],
     workbuddy: ["normal", "partial", "scan", "noauth", "missing"],
+    zcode: ["normal", "local", "stale", "plan", "partial", "scan", "noauth", "missing"],
+    minimax: ["normal", "local", "stale", "plan", "partial", "scan", "noauth", "missing"],
   };
   for (const p of IDS) {
     for (const s of STATES[p]) {

@@ -82,8 +82,8 @@ struct RawTurn {
 struct Counts {
     input_tokens: u64,
     output_tokens: u64,
-    cached_read_tokens: u64,
-    cache_creation_tokens: u64,
+    cached_read_tokens: Option<u64>,
+    cache_creation_tokens: Option<u64>,
     reasoning_tokens: u64,
     cost_usd_ticks: Option<i64>,
     cost_is_partial: bool,
@@ -92,8 +92,8 @@ struct Counts {
 
 impl Counts {
     fn row(&self, model: &str) -> Option<Row> {
-        let cr = self.cached_read_tokens;
-        let cw = self.cache_creation_tokens;
+        let cr = self.cached_read_tokens.unwrap_or(0);
+        let cw = self.cache_creation_tokens.unwrap_or(0);
         let inp = self.input_tokens.checked_sub(cr)?.checked_sub(cw)?;
         let out = self.output_tokens;
         if self.input_tokens.checked_add(out)? > 1_000_000_000_000 || self.reasoning_tokens > out {
@@ -105,6 +105,7 @@ impl Counts {
             cw,
             out,
             rsn: self.reasoning_tokens,
+            cache_missing: crate::common::tok::cache_mask(self.cached_read_tokens, self.cache_creation_tokens),
         };
         let model = model.trim();
         let model = if model.is_empty() || model.len() > 120 || model.chars().any(char::is_control)
@@ -173,7 +174,7 @@ fn parse(bytes: &[u8], id: &str) -> Option<Vec<Turn>> {
             rows.push(row);
         }
         // 按模型拆分只在能和轮次总量核对时使用，不叠加两层。
-        if sum != total.tok && total.tok.total() != 0 {
+        if (Tok { cache_missing: total.tok.cache_missing, ..sum }) != total.tok && total.tok.total() != 0 {
             rows = vec![total];
         } else if rows.len() == 1 && rows[0].ticks.is_none() {
             rows[0].ticks = total.ticks;

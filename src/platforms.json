@@ -57,9 +57,31 @@
     "shortName": "WorkBuddy",
     "icon": "workbuddy.svg",
     "quota": null,
-    "usageTip": "只取 ~/.workbuddy/projects 会话中的用量元数据\n不提取正文、标题或登录信息，不联网",
+    "usageTip": "只取 WorkBuddy 本机用量及项目文件夹名\n不提取正文、标题或登录信息，不联网",
     "quotaTip": "仅记录本机用量",
     "notFoundTip": "未找到 WorkBuddy 的本地用量记录",
     "quotaSourceTip": "本机记录不提供订阅余量或实际扣费"
+  },
+  "zcode": {
+    "order": 7,
+    "name": "智谱 ZCode",
+    "shortName": "ZCode",
+    "icon": "zcode.svg",
+    "quota": null,
+    "usageTip": "只读 智谱 ZCode 本机用量表和项目目录名\n不提取对话、标题或登录信息",
+    "quotaTip": "智谱 GLM Coding Plan · 单独连接",
+    "notFoundTip": "未找到 智谱 ZCode 本机用量库",
+    "quotaSourceTip": "智谱 GLM Coding Plan · 中国区订阅\n手动查询，与本机用量分开"
+  },
+  "minimax": {
+    "order": 8,
+    "name": "MiniMax Code",
+    "shortName": "MiniMax",
+    "icon": "minimax.svg",
+    "quota": null,
+    "usageTip": "只读 MiniMax Code 本机用量表和项目目录名\n不提取对话、标题或登录信息",
+    "quotaTip": "MiniMax M Plan · 单独连接",
+    "notFoundTip": "未找到 MiniMax Code 本机用量库",
+    "quotaSourceTip": "MiniMax M Plan · 中国区订阅\n手动查询，与本机用量分开"
   }
 }

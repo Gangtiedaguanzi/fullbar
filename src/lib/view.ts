@@ -7,6 +7,7 @@ import type { Balance, CodexSnapshot, DayView, Limit, PlatformId, PlatformSnapsh
 export const tokTotal = (t: Tok) => t.inp + t.cw + t.cr + t.out;
 const zero = (): Tok => ({ inp: 0, cw: 0, cr: 0, out: 0, rsn: 0 });
 const addTok = (a: Tok, b: Tok) => {
+  if (b.inp + b.cw + b.cr > 0) a.cacheMissing = (a.cacheMissing ?? 0) | (b.cacheMissing ?? 0);
   a.inp += b.inp; a.cw += b.cw; a.cr += b.cr; a.out += b.out; a.rsn += b.rsn;
   return a;
 };
@@ -41,7 +42,7 @@ export const QUOTA_STATE_LABEL: Record<QuotaState, string> = {
 /** Codex 的"过期"：日志里的额度记录太旧（见 CODEX_QUOTA_STALE_MS），在这台电脑上用一次 Codex 才会刷新
  *  （云端任务、ChatGPT 网页 / 手机、别的电脑上用的不写这台电脑的日志） */
 export const stateLabel = (id: PlatformId, s: QuotaState) =>
-  id === "ds" && s === "expired" ? "key 无效" : (id === "claude" || id === "codex") && s === "expired" ? "待刷新" : QUOTA_STATE_LABEL[s];
+  (id === "zcode" || id === "minimax") && s === "ok" ? "不限" : id === "ds" && s === "expired" ? "key 无效" : (id === "claude" || id === "codex") && s === "expired" ? "待刷新" : QUOTA_STATE_LABEL[s];
 
 /** Codex 额度记录超过这么久没更新就标"待刷新"：日志只在这台电脑用 Codex 时更新，别处用掉的看不到。和后端 codex/mod.rs 的 QUOTA_STALE_MS 一致 */
 export const CODEX_QUOTA_STALE_MS = 12 * 3_600_000;
@@ -180,6 +181,9 @@ function pickLimits(s: PlatformSnapshot, now: number) {
  * 只有 Codex 首次读取（按文件数）和 Claude 全量补读（按 MB）给这个量；Antigravity、DeepSeek 读得快，没有，照旧只说"读取中" */
 export const readPct = (v: Pick<PlatformView, "scanning" | "progress">): number | null => (v.scanning ? progressPct(v.progress) : null);
 
+// 整天没有价格时，缺价量就是实际分项之和。不能让取整误差和另一平台的空闲日凑出免费用量。
+const unpricedTokens = (d: DayView) => d.tok && d.cost == null ? tokTotal(d.tok) : d.unpriced || 0;
+
 export function platformView(s: PlatformSnapshot, now: number): PlatformView {
   const off = s.status === "off";
   // 刚启动（starting）还没读完第一轮：算"读取中"，不算没找到（首次安装时账本还没有起点，之前会闪一下"未找到"）
@@ -196,7 +200,7 @@ export function platformView(s: PlatformSnapshot, now: number): PlatformView {
   // 合并后其他平台的零成本不应把仅有缺价用量的一天变成免费。
   const costDays = last30.map(d => {
     const tokens = d.tok && tokTotal(d.tok);
-    const unpriced = d.unpriced || (d.cost == null ? tokens ?? 0 : 0);
+    const unpriced = unpricedTokens(d);
     const cost = tokens == null ? null : tokens === 0 ? 0
       : unpriced >= tokens && !d.cost ? null : d.cost;
     return { day: d.day, cost, unpriced, known: cost != null };
@@ -251,7 +255,7 @@ export function mergeSnapshots(snaps: Snapshots): PlatformSnapshot | null {
       const cur = byDay.get(d.day) ?? { day: d.day, tok: null, cost: null, unpriced: 0 };
       if (d.tok) cur.tok = addTok(cur.tok ?? zero(), d.tok);
       if (d.cost != null) cur.cost = (cur.cost ?? 0) + d.cost;
-      cur.unpriced += d.unpriced || (d.tok && d.cost == null ? tokTotal(d.tok) : 0);
+      cur.unpriced += unpricedTokens(d);
       byDay.set(d.day, cur);
     }
   }
@@ -308,7 +312,7 @@ export function visibleSnapshots(raw: Snapshots, hidden: SourceId[], consent?: C
 
 /** 还没有快照和没有可见平台都不能回退到全部平台。 */
 export const isConnected = (v: PlatformView | null) =>
-  !!v && !v.off && (v.found || (v.id === "agy" && !!v.primary) || (v.id === "ds" && (v.balanceOnly || v.keySaved || !!v.balance)));
+  !!v && !v.off && (v.found || ((v.id === "zcode" || v.id === "minimax") && !!v.plan) || (v.id === "agy" && !!v.primary) || (v.id === "ds" && (v.balanceOnly || v.keySaved || !!v.balance)));
 
 export function connectedSources(views: Record<SourceId, PlatformView | null>): SourceId[] {
   return SOURCES.filter(id => isConnected(views[id]));

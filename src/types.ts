@@ -6,6 +6,8 @@ export interface Tok {
   inp: number;
   cw: number;
   cr: number;
+  /** 1 缓存读取不全，2 写入不全，3 两者都不全 */
+  cacheMissing?: number;
   out: number;
   rsn: number;
 }

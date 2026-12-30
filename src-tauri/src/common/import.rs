@@ -46,7 +46,7 @@ pub fn read_rows(path: &Path, agent: &str) -> Option<Vec<ImportRow>> {
                 continue;
             }
             let n = |i: usize| r.get(i).and_then(Value::as_u64).unwrap_or(0);
-            let tok = Tok { inp: n(0), cr: n(1), out: n(2), ..Default::default() };
+            let tok = Tok { inp: n(0), cr: n(1), out: n(2), cache_missing: crate::common::tok::cache_mask(r.get(1).and_then(Value::as_u64), None), ..Default::default() };
             if tok.total() > 0 {
                 out.push(ImportRow { day: day.clone(), model: model.to_string(), tok });
             }

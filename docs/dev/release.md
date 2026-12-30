@@ -23,8 +23,8 @@ App 里的"检查更新"只认 **GitHub Releases 里已发布的版本**。只�
 4. **打标签并推送**，标签是 `v` 加版本号，要和第 1 步的版本号一致：
 
    ```sh
-   git tag v0.2.0
-   git push origin v0.2.0
+   git tag v0.2.1
+   git push origin v0.2.1
    ```
 5. **等 Actions 的 Release 跑完**（`.github/workflows/release.yml`，两个平台各一项）。它会建一个**草稿** Release，里面有：
    - `FullBar_<版本>_x64-setup.exe`（Windows 安装程序）

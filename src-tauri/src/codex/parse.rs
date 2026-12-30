@@ -26,6 +26,7 @@ impl Tok {
             cr,
             out: g("output_tokens"),
             rsn: g("reasoning_output_tokens"),
+            cache_missing: crate::common::tok::cache_mask(o.get("cached_input_tokens").and_then(Value::as_u64), o.get("cache_write_input_tokens").and_then(Value::as_u64)),
         })
     }
 }

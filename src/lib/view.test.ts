@@ -87,7 +87,7 @@ describe("platformView", () => {
       if (v.short) expect(v.primary).not.toBeNull();
       if (v.primary) expect(headline(v)!.remaining).toBeLessThanOrEqual(v.primary.remaining);
     }
-    for (const c of codex) for (const cl of claude) for (const a of agy) for (const d of ds) overviewView({ grok: null, workbuddy: null, codex: c, claude: cl, agy: a, ds: d }, NOW);
+    for (const c of codex) for (const cl of claude) for (const a of agy) for (const d of ds) overviewView({ grok: null, workbuddy: null, zcode: null, minimax: null, codex: c, claude: cl, agy: a, ds: d }, NOW);
   });
 
   it("套餐名：认识的换正式写法，倍数保持 20x", () => {
@@ -123,7 +123,7 @@ describe("platformView", () => {
 
   it("Antigravity 没有可读日志时，已有额度仍可看，隐藏或关闭授权后不可看", () => {
     const agy = { ...mockAgy("cached", NOW), status: "missing" as const };
-    const raw = { agy, codex: null, claude: null, ds: null, grok: null, workbuddy: null };
+    const raw = { agy, codex: null, claude: null, ds: null, grok: null, workbuddy: null, zcode: null, minimax: null };
     const visible = visibleSnapshots(raw, []).agy;
     expect(visible).toBeTruthy();
     expect(isConnected(platformView(visible!, NOW))).toBe(true);
@@ -153,7 +153,7 @@ describe("platformView", () => {
       { ...prev, tok: used, cost: 2, unpriced: 0 }, { ...today, tok: zero, cost: 0, unpriced: 0 },
     ] };
     const ds = { ...mockDs("normal", NOW), days: [{ ...today, tok: used, cost: null, unpriced: 12 }] };
-    const sum = mergeSnapshots({ codex: withUsage, ds, grok: null, workbuddy: null, claude: null, agy: null })!;
+    const sum = mergeSnapshots({ codex: withUsage, ds, grok: null, workbuddy: null, zcode: null, minimax: null, claude: null, agy: null })!;
     const v = platformView(sum, NOW);
     expect(v.cost30).toBe(2);
     expect(v.cost1).toBeNull();
@@ -170,13 +170,13 @@ describe("platformView", () => {
     const d0 = mockDs("normal", NOW);
     // 让 DeepSeek 整段没价：总览成本只加 Codex 的，缺价部分进 unpriced
     const ds = { ...d0, days: d0.days.map(d => (d.tok ? { ...d, cost: null } : d)) };
-    const m = mergeSnapshots({ grok: null, workbuddy: null, codex, claude: null, agy: null, ds })!;
+    const m = mergeSnapshots({ grok: null, workbuddy: null, zcode: null, minimax: null, codex, claude: null, agy: null, ds })!;
     const day = (s: typeof codex, k: string) => s.days.find(d => d.day === k)!;
     const k = codex.days[codex.days.length - 3].day;
     const a = day(codex, k).tok!, b = day(ds, k).tok!;
     expect(day(m, k).tok!.cr).toBe(a.cr + b.cr);
     expect(day(m, k).cost).toBeCloseTo(day(codex, k).cost!);
-    const allMissing = mergeSnapshots({ grok: null, workbuddy: null, codex: fromCodex(mockSnapshot("missing", NOW)), claude: null, agy: null, ds: null });
+    const allMissing = mergeSnapshots({ grok: null, workbuddy: null, zcode: null, minimax: null, codex: fromCodex(mockSnapshot("missing", NOW)), claude: null, agy: null, ds: null });
     expect(allMissing).toBeNull();
   });
 });
@@ -213,11 +213,11 @@ describe("修补：单位、状态词、已连接", () => {
 
   it("没装、没授权、未返回快照的平台都不占位", () => {
     const pv = (s: Parameters<typeof platformView>[0]) => platformView(s, NOW);
-    const views = { grok: null, workbuddy: null, codex: codexView("normal"), claude: pv(mockClaude("normal", NOW)), agy: pv(mockAgy("missing", NOW)), ds: pv(mockDs("noauth", NOW)) };
+    const views = { grok: null, workbuddy: null, zcode: null, minimax: null, codex: codexView("normal"), claude: pv(mockClaude("normal", NOW)), agy: pv(mockAgy("missing", NOW)), ds: pv(mockDs("noauth", NOW)) };
     expect(connectedSources(views)).toEqual(["codex", "claude"]);
     // DeepSeek 没有本机记录但设了 key：算已连接
     expect(isConnected({ ...pv(mockDs("missing", NOW)), keySaved: true })).toBe(true);
-    const none = { grok: null, workbuddy: null, codex: codexView("missing"), claude: pv(mockClaude("missing", NOW)), agy: pv(mockAgy("missing", NOW)), ds: pv(mockDs("missing", NOW)) };
+    const none = { grok: null, workbuddy: null, zcode: null, minimax: null, codex: codexView("missing"), claude: pv(mockClaude("missing", NOW)), agy: pv(mockAgy("missing", NOW)), ds: pv(mockDs("missing", NOW)) };
     expect(connectedSources(none)).toEqual([]);
     expect(isConnected(null)).toBe(false);
   });

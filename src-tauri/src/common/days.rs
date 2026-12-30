@@ -14,6 +14,9 @@ pub struct DayModel {
     pub cost: f64,
     /// 没有价格的 token 数（成本显示"未知"，不当 0）
     pub unpriced: u64,
+    /// WorkBuddy 同一次调用会补报缓存。分别统计仍缺读取、写入信息的调用数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cache_gaps: Option<[u64; 2]>,
 }
 
 /// 日期（本地 "YYYY-MM-DD"）→ 模型 → 用量

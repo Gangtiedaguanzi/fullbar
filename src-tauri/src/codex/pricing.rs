@@ -45,7 +45,7 @@ mod tests {
 
     #[test]
     fn prices_known_and_unknown_models() {
-        let t = Tok { inp: 1_000_000, cw: 0, cr: 1_000_000, out: 1_000_000, rsn: 0 };
+        let t = Tok { inp: 1_000_000, cw: 0, cr: 1_000_000, out: 1_000_000, ..Default::default() };
         let c = cost_usd("gpt-6.2-sol", &t, false).unwrap();
         assert!((c - (2.0 + 0.10 + 10.0)).abs() < 1e-9);
         assert!(cost_usd("openai/gpt-6.2-sol", &t, false).is_some());
@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn long_context_only_for_single_requests() {
-        let t = Tok { inp: 300_000, cw: 0, cr: 0, out: 0, rsn: 0 };
+        let t = Tok { inp: 300_000, cw: 0, cr: 0, out: 0, ..Default::default() };
         let base = cost_usd("gpt-6.2-sol", &t, false).unwrap();
         let high = cost_usd("gpt-6.2-sol", &t, true).unwrap();
         assert!((high - base * 2.0).abs() < 1e-9);

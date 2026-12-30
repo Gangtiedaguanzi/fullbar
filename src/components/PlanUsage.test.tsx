@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { PlanUsage } from "./PlanUsage";
+import { example, PlanReadings } from "../lib/subscriptions";
+import { renderToStaticMarkup } from "react-dom/server";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const rpc = vi.mocked(invoke);
@@ -26,6 +28,24 @@ describe("用户主动查询国内订阅", () => {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
     delete window.__UC_Q;
+  });
+
+  it("已有订阅读数时首帧和挂载后按钮一致，不再重新查询", async () => {
+    const plans = { zcode: example("zcode"), minimax: example("minimax") };
+    const page = <PlanReadings value={plans}><PlanUsage open /></PlanReadings>;
+    const first = renderToStaticMarkup(page);
+    expect(first).toContain("48%");
+    expect(first).toContain("92%");
+    expect(first).not.toContain("查询");
+    await act(async () => root.render(page));
+    expect(document.querySelectorAll(".mini-btn")).toHaveLength(4);
+    expect(button("MiniMax 刷新").disabled).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+    // 切回设置后才收到上次断开的通知，不应继续显示旧读数。
+    await act(async () => root.render(<PlanReadings value={{ ...plans, zcode: null }}><PlanUsage open /></PlanReadings>));
+    expect(button("智谱 GLM 查询")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("48%");
+    expect(document.body.textContent).toContain("92%");
   });
 
   it("原生 QA 只出示例，没有密码框，也不调用真实命令", async () => {

@@ -7,7 +7,7 @@ import { useSpring } from "../lib/hooks";
 import type { SourceId } from "../types";
 import { Ring } from "./Capsule";
 import { Slot, useIndicator } from "./Motion";
-import { isFirstRead, Lower, TokNum, when } from "./PlatformPage";
+import { EmptyIcon, isFirstRead, Lower, TokNum, when } from "./PlatformPage";
 import { PlatformIcon } from "./PlatformIcon";
 
 interface Props {
@@ -46,11 +46,11 @@ function reading(id: SourceId, v: PlatformView) {
   let note: string | undefined;
   let dim = false;
 
-  if (!PLATFORMS[id].quota) {
+  if (!PLATFORMS[id].quota && !v.plan) {
     main = <span className="n num"><TokNum t={v.d1} /></span>;
     side = v.partial ? "今日 · 记录不全" : "今日用量";
     description = `今日 ${tokStr(v.d1 ? tokTotal(v.d1) : null)} token`;
-    note = v.partial ? "记录不全" : PLATFORMS[id].quotaSourceTip;
+    note = v.partial ? "记录不全" : id === "minimax" || id === "zcode" ? "本机用量 · 订阅未连接" : PLATFORMS[id].quotaSourceTip;
   } else if (id === "ds" && v.balance) {
     const b = v.balance;
     const { sym, n } = moneyParts(b.amount, b.currency);
@@ -126,7 +126,7 @@ function OverviewSwitch({ items, active, onFocus }: { items: Reading[]; active: 
     nav.current?.querySelectorAll("button")[next]?.focus();
   };
   return (
-    <div className="tabs overview-switch" ref={nav} role="group" aria-label="焦点平台">
+    <div className="tabs overview-switch" data-many={items.length > 6} ref={nav} role="group" aria-label="焦点平台">
       <span className="ind" aria-hidden="true" />
       {items.map((item, index) => (
         <button className="pc" key={item.id} data-platform={item.id} data-level={item.level}
@@ -146,6 +146,8 @@ export function OverviewPage({ all, views, focus, onFocus, onOpen }: Props) {
   if (!item) return null;
   const { id, v } = item;
   const readingDays = isFirstRead(v);
+  // 仅连接订阅时没有任务和每日用量。右侧只展示官方返回的另一档有效额度。
+  const other = headline(v) === v.primary ? v.short : v.primary;
   return (
     <>
       <div className="grid4" key={ids.join()} data-single={items.length === 1}>
@@ -157,15 +159,26 @@ export function OverviewPage({ all, views, focus, onFocus, onOpen }: Props) {
             <Slot k={id} className="overview-number">{item.main}</Slot>
             <span className="overview-meta num">{item.tag && <b>{item.tag}</b>}{item.side}</span>
           </span>
-          <span className="overview-trend" data-tip={readingDays ? "第一次读取本机日志，读完自动显示" : v.balanceOnly ? "未授权记录用量" : "近 30 天已记录的 token 总数"}>
-            <span className="overview-meta">近 30 天用量</span>
-            <span className="n num">{readingDays ? "读取中" : <TokNum t={v.d30} />}</span>
-            <MiniUsage days={readingDays ? [] : v.days} />
-          </span>
+          {v.balanceOnly && v.plan ? (
+            <span className="overview-trend" data-tip={PLATFORMS[id].quotaSourceTip}>
+              <span className="overview-meta">{other ? other.label + "剩余" : "订阅"}</span>
+              {other ? <span className="n num">{other.remaining}<small>%</small></span>
+                : <span className="overview-name">{v.plan}</span>}
+              {other?.leftMs != null && <span className="overview-meta num">{fDur(other.leftMs)}后重置</span>}
+            </span>
+          ) : (
+            <span className="overview-trend" data-tip={readingDays ? "第一次读取本机日志，读完自动显示" : v.balanceOnly ? "未授权记录用量" : "近 30 天已记录的 token 总数"}>
+              <span className="overview-meta">近 30 天用量</span>
+              <span className="n num">{readingDays ? "读取中" : <TokNum t={v.d30} />}</span>
+              <MiniUsage days={readingDays ? [] : v.days} />
+            </span>
+          )}
         </button>
         {items.length > 1 && <OverviewSwitch items={items} active={item} onFocus={onFocus} />}
       </div>
-      {all && <Lower v={all} />}
+      {all ? <Lower v={all} /> : (
+        <section className="empty-state"><EmptyIcon kind="search" /><h4>暂无本机用量</h4></section>
+      )}
     </>
   );
 }
